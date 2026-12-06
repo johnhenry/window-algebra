@@ -1,4 +1,4 @@
-// Hooks Viaframe needs (#14): ignore patterns, a filtered undo/redo, onRejected,
+// Hooks Mallory needs (#14): ignore patterns, a filtered undo/redo, onRejected,
 // and a pure snapshot()/diffStates() API.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
