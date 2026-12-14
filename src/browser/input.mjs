@@ -40,6 +40,7 @@ import { trackGesture, noteResult, restoreOf } from "./gesture-restore.mjs";
 import { isBlocked, isVisible, inTiledBase, outputActiveWorkspace, boundsOf } from "../state/queries.mjs";
 import { update } from "../state/update.mjs";
 import { createGestureIntent } from "../state/gesture.mjs";
+import { proposeEdit } from "../interaction/edit.mjs";
 import { DROPS, dragMode, isDroppable, tiledOrder } from "../state/drops.mjs";
 import { derive, presentationContext } from "../state/derive.mjs";
 import { compile, SPLITTER_SIZE } from "../css/compile.mjs";
@@ -1489,22 +1490,24 @@ export const attachInput = (options) => {
     const num = (value, measured) => (Number.isFinite(value) ? value : measured ?? 0);
     const { placement } = win;
     event.preventDefault?.();
-    // Arrow keys mean screen directions, so in RTL a physical "right" is the window's x getting smaller, and its
-    // width (which grows toward the left, away from the fixed inline-start edge) getting smaller too.
-    const dx = dir[0] * flow();
+    // The same maths as an edit session (`wm.beginEdit`, src/interaction/edit.mjs): the pointer-style displacement of one
+    // step, the grabbed edge, the window's size limits. Arrow keys mean screen directions, so the displacement is physical
+    // (`dx` positive is right); the proposal turns it into placement coordinates under rtl.
+    const origin = { x: num(placement.x, rect?.x), y: num(placement.y, rect?.y), width: num(placement.width, rect?.width), height: num(placement.height, rect?.height) };
+    const direction = isRtlNow() ? "rtl" : "ltr";
+    const delta = { dx: dir[0] * floatStep, dy: dir[1] * floatStep };
     // Each key press is its own one-step gesture (its own id, phase "commit"): there is no pointer drag to follow.
-    const keyed = (kind, edge) => ({ intent: createGestureIntent({ id: gestureToken(), kind, phase: "commit", edge, origin: placement, source: "keyboard", direction: isRtlNow() ? "rtl" : "ltr" }) });
+    const keyed = (kind, edge) => ({ intent: createGestureIntent({ id: gestureToken(), kind, phase: "commit", edge, origin: placement, source: "keyboard", direction }) });
+    /** A resize names its size, and its position only when it moved (the opposite edge stays put: usually it does not). */
+    const resized = ({ width, height, x, y }) => ({ width, height, ...Object.fromEntries(Object.entries({ x, y }).filter(([field, value]) => value !== undefined && !Object.is(value, placement[field]))) });
     if (event.ctrlKey) {
       // The edge that moves is the physical one: east (west under rtl) for the horizontal arrows, south for the vertical.
-      send({
-        type: "window/resize",
-        id,
-        width: Math.max(0, num(placement.width, rect?.width) + dx * floatStep),
-        height: Math.max(0, num(placement.height, rect?.height) + dir[1] * floatStep),
-        ...keyed("resize", dir[0] ? (isRtlNow() ? "w" : "e") : "s"),
-      });
+      const edge = dir[0] ? (isRtlNow() ? "w" : "e") : "s";
+      const proposal = proposeEdit({ kind: "resize", edge, direction, origin, raw: { delta }, constraints: win.constraints });
+      if (proposal.ok) send({ type: "window/resize", id, ...resized(proposal.patch), ...keyed("resize", edge) });
     } else {
-      send({ type: "window/move", id, x: num(placement.x, rect?.x) + dx * floatStep, y: num(placement.y, rect?.y) + dir[1] * floatStep, ...keyed("move") });
+      const proposal = proposeEdit({ kind: "move", direction, origin, raw: { delta } });
+      if (proposal.ok) send({ type: "window/move", id, ...proposal.patch, ...keyed("move") });
     }
     return true;
   };

@@ -13,6 +13,7 @@ Read-only, pure functions over a state. They never mutate their input. Every que
 - [Stacking and painting](#stacking-and-painting)
 - [Status sets](#status-sets)
 - [Rules](#rules)
+- [Inspect and explain](#inspect-and-explain)
 - [presentationContext](#presentationcontextstate)
 
 ## Lookup
@@ -125,7 +126,7 @@ A rule with any other top-level key, or unknown `match`/`set` keys, is invalid.
 | `effectiveRules(state, win, { lifetime }?)` | Indices of the rules that would act on `win`: enabled and matching, **in application order** (lowest priority first, ties in list order). `lifetime` narrows to `"creation"` or `"continuous"`. |
 | `rulesFor(state, id)` | `{ ok: true, id, matching, effective, governed }`: the three views kept apart (below), or `{ ok: false, outcome: "rejected", reason: "unknown-window", category: "missing" }`. |
 | `listRules(state)`, `findRule(state, id)` | Every rule as a view `{ id, index, enabled, priority, lifetime, match, set }`; the index of a rule id (or -1). |
-| `governedFields(win)` | The continuous policies in force on a window record: `{ field: { state: "applied", rule, value } \| { state: "overridden" } }`. |
+| `governedFields(win)` | The continuous policies in force on a window record: `{ field: { state: "applied", rule, value } \| { state: "displaced", rule, value, current } \| { state: "overridden" } \| { state: "claimed", keys } }`. `displaced`: the rule holds the field but the system moved it (another window took the screen, say); it is taken back when a fullscreen window leaves fullscreen or closes, or the rules change. |
 | `validRules(rules)`, `validRule(rule)` | `true` when `rules` is an array of well-formed rules (ids optional), or one rule is. |
 | `CONTINUOUS_FIELDS`, `LIFETIMES` | `["draggable", "constraints", "workspace", "mode", "layer", "status", "placement", "anchor"]`, `["creation", "continuous"]` |
 | `MATCH_FIELDS` | `["role", "id", "idPrefix", "title", "titleRegex", "app", "parent"]` |
@@ -166,6 +167,67 @@ Precedence at `window/create`: the role defaults come first, then the enabled, m
 Applying a continuous rule to existing windows is a state change like any other: it is part of the same command (and undo step) that added the rule, it is replayed identically, and it serializes with the state.
 
 **Matching, effective, governing.** `rulesFor(state, id)` (and `wm.rulesFor(target)`) keeps three questions apart: `matching` is every rule whose `match` accepts the window, enabled or not; `effective` is the enabled ones, in the order they apply (the last to set a field wins it); `governed` is what the continuous policies hold on the window *right now* (`applied` with the rule and value, or `overridden`). A rule can match without being effective (disabled) and be effective without governing anything (a creation rule, or one the user overrode).
+
+## Inspect and explain
+
+`rulesFor` says which rules touch a window. The rest of "why is this window like this?" is three more questions, answered with data only: what is true now (`inspectWindow`), why (`explainWindow`) and whether a command would work (`explainCommand`). The manager has the same three as `wm.inspect(target)`, `wm.explain(target, { topic? })` and `wm.explainCommand(command)`; they add what only a manager knows (the renderer's measurement, whether it is stale, the last geometry request and the registered policies). Sources: `src/explain.mjs`; the manager's wiring is in [the manager reference](./manager.md#inspect-and-explain).
+
+**This is its own entry, `@johnhenry/window-algebra/explain`, and it is opt-in.** The functions below are exported from there, not from the main entry, and the manager does not import them: `createWindowManager({ explain })` takes the module (`import * as explain from "@johnhenry/window-algebra/explain"`) and installs `wm.inspect`, `wm.explain` and `wm.explainCommand` (without it they throw a `TypeError` that says so, and `wm.clone()` keeps it). A page that never asks "why?" does not carry the module (about 5 KB of the main bundle's gzip; see the size budgets).
+
+| Function | Returns |
+| --- | --- |
+| `inspectWindow(state, id, context?)` | The facts (below), or `{ ok: false, outcome: "rejected", reason: "unknown-window", category: "missing" }` (`foreign-reference` for another manager's reference). |
+| `explainWindow(state, id, { topic?, ...context })` | Coded `reasons` per topic: `geometry`, `visibility`, `focus`, `mode`, `rules` (`EXPLAIN_TOPICS`); with `topic`, just that one as `{ ok, id, topic, ...answer }`. An unknown topic is a `TypeError`. |
+| `explainCommand(state, command, extensions?)` | A dry run of `command` and why it is or is not available: `{ ok: true, dryRun: true, command, target?, available, wouldBe, because, context }`. `ok` says the explanation was produced; `wouldBe` is what dispatching the command would return (`{ ok, outcome, reason?, category?, detail?, edits?, policies? }`, the [standard result](./errors.md#the-result-contract), without the state) and `available` is `wouldBe.ok`. |
+| `explainResult(state, command, result)` | The same, for a result you already have (the manager's `explainCommand` runs its own evaluation, extensions and policies included, and hands the result here). |
+| `describeReason(reason, messages?)` | The words for a reason (any one in `reasons`, `because` or `context`): English by default, or from your `messages` table (see below). |
+| `REASON_CODES`, `EXPLAIN_TOPICS`, `MESSAGES` | The closed set of reasons below, the topics, and the English table. |
+
+`context` (pure queries take it as an argument and never read anything): `measured` (a renderer's `measure()` result by id), `stale` (a render is still pending, so `measured` describes the previous state), `stage` (for resolving `"center"`), `last` (the last geometry request for the window), `policies` (the registered geometry policies as data) and `extensions` (the handlers the `window/focus` dry run goes through: the manager passes its own, so a host override of `window/focus` is what `explain` reports). The manager reads the renderer's `measure()` only for `inspect`; `explain` never asks it to measure.
+
+### What `inspectWindow` reports
+
+| Field | Meaning |
+| --- | --- |
+| `geometry.requested` | The last geometry request the manager saw for the window: `{ command, fields, outcome, edits, reason?, via? }`. `fields` is what was asked, `edits` says per field what was asked and what was accepted, `outcome` may be `rejected` (with `reason`), and `via` names the window whose edit moved this one (a companion). `null` when none was seen, and after an undo, a redo, `load` or `reset` (the request no longer describes the state), or when the window was closed and re-created. It is the *last command's* request, not a history. |
+| `geometry.accepted` | The placement the core stored: what the window is asked to be (it may hold `"center"` or a CSS length). |
+| `geometry.measured` | The renderer's measurement: `{ ok: true, rect, source: "measured" }`, or `{ ok: false, reason }` with `"unmeasured"` (no renderer or nothing measured for it), `"not-shown"` (a window nothing is mounted for) or `"stale"` (`stale: true`, and `previous` is the old rectangle: a render is pending). |
+| `geometry.resolved` | The `windowGeometry` answer: the best numeric rectangle there is, or why there is none (`stale: true` when it ignored a stale measurement). |
+| `limits` | `constraints` (the stored size limits), `limiting` (the reasons of the limits the stored size sits on now) and `sources` (per constraint field: `{ type: "rule", rule }`, `{ type: "override" }` for a user's own edit, or `{ type: "window" }`). |
+| `snapping` | `config.snap` with defaults filled in. |
+| `visibility`, `focus`, `blocked`, `positionedBy`, `rules`, `policies` | Booleans and ids: shown / presented, focused / `canFocus` (a `window/focus` dry run succeeds) / `inFocusOrder` (focus cycling reaches it), the modal blocking it, what positions it (`stage`, `layout`, `css` or `placement`), `rulesFor`'s three lists, and the registered policies with the report of the last edit. |
+
+### Reasons
+
+A reason is data only: `{ reason, effect, ...detail }`. `reason` is stable (the key is `reason` everywhere, as on a rejected result; there is no `code`); `effect` is `allows`, `blocks`, `limits` or `info`; the detail (`rule`, `policy`, `field`, `by`, `value`, ...) is what that reason carries. There is no message in it: `describeReason(reason, messages?)` supplies the words. `messages` maps a reason name to a template (`"Largeur maximale : {value}px"`: `{name}` is replaced by that key of the reason, or of its `detail`, and a list is joined with commas) or to a function of the reason; an entry your table lacks falls back to the English one (`MESSAGES`), and a reason nobody has words for is described by its name. So a page shows reasons in any language without the library carrying one. The pure queries and the manager produce a reason only from a fact in the state, a real dry run or a report the policy pipeline made, never from the order in which things happened, and a command's own rejection is reported under its own [rejection reason](./errors.md#every-rejection-reason).
+
+| Topic | Codes |
+| --- | --- |
+| visibility | `visible`, `minimized`, `popped-out`, `in-scratchpad`, `workspace-missing`, `other-workspace` (`workspace`, `active`), `sticky`, `parent-hidden` (`parent`), `covered-by-fullscreen` (`by`: shown, but not presented) |
+| focus | `focused`, `blocked-by-modal` (`modal`), `not-on-workspace`, `not-visible`, `restored-on-focus`, `switches-workspace`, `ends-fullscreen`. The blockers come from a `window/focus` dry run, so they are exactly what the command would say; `popped-out` is shared with visibility |
+| mode (what positions it) | `tiled-by-layout` (`layout`), `floating-mode`, `floating-layout`, `sticky-floats`, `positioned-by-role` (`role`), `maximized`, `fullscreen`, `placement-ignored` (a move or resize changes only the stored placement) |
+| geometry: size limits | `min-width`, `max-width`, `min-height`, `max-height`, `aspect-ratio`, `width-increment`, `height-increment` (`field`, `value`, `source`, `limiting`), or `unconstrained` |
+| geometry: snapping and the last edit | `snap-zones`, `edge-magnet` (configuration of the input adapter, not a claim that it acted), `adjusted` (`field`, `requested`, `accepted`), `policy-applied`, `policy-limited` (a requirement changed fields), `policy-suppressed` (`policy`, `because`: `bypassed`, `not-applicable`, `outweighed`, `overridden`, ..., and `by`), `size-limit` (the accepted size IS a limit the request went past, and no policy changed that field: an exact match, never a guess) |
+| rules | `matched`, `effective`, `disabled`, `creation-only` (applies once, at creation), `governing` (the rule holds the field now), `outranked` (`by`: a higher priority or later rule sets the same field), `overridden-by-user` (a user's own edit holds the field), `claimed-by-user` (a create command set the field or placement keys itself), `displaced` (the system moved a governed field; the rule takes it back), `lease-adjusted` (`requested` vs `applied`: a handler or geometry policy changed what the rule asked), `hidden-in-scratchpad` (a structural rule skips a scratchpad window), `anchor-target-missing` |
+
+**Geometry.** `explain(..., { topic: "geometry" })` is `{ value, limited, limiting, reasons }`: `limited` says a size limit is binding now; with no limit, no rule and no policy it is `unconstrained` and `limiting` is empty. The reasons also carry what the last edit did: the policies that changed it, the preferences that lost and to whom, and each adjusted field.
+
+**Rules.** `{ value, matching, effective, governed, matched, suppressed, overridden, limiting, reasons }`: `matched` is every matching rule with its own reasons, `suppressed` the disabled ones, `overridden` the rules (and fields) that lost to another rule or to a user's edit, `limiting` the rules that govern the window's size limits now, `leases` each governed field as `governedFields` reports it (plus `requested` when adjusted). A rule's withdrawal when an anchor's target closes is an event (`window/policy-changed`, `withdrawn`, `target-closed`); the state then shows the field as overridden. A rule that does not match is not mentioned.
+
+**A dry run.** `because` holds only what the dry run produced: the rejection (its `reason` is the real rejection reason, `detail` is its detail), the adjustments and the policies that limited the result. `context` is the target window's current state (hidden, blocked by a modal, positioned by something other than its placement), offered as background, **never as the cause**: a window that is minimized and a `window/move` that was rejected for another reason list the minimized state under `context` and the real reason under `because`. A dry run changes nothing: not the state, history, log, subscribers, renderers or the remembered request.
+
+```js
+const wm = createWindowManager({ explain });   // import * as explain from "@johnhenry/window-algebra/explain"
+wm.explainCommand({ type: "window/focus", id: "scratch" });
+// { ok: true, dryRun: true, available: false,
+//   wouldBe: { ok: false, outcome: "rejected", reason: "not-on-workspace", category: "conflict" },
+//   because: [{ reason: "not-on-workspace", effect: "blocks" }],
+//   context: [{ reason: "in-scratchpad", effect: "blocks" }] }
+explain.describeReason({ reason: "in-scratchpad", effect: "blocks" });   // "It is hidden in the scratchpad (it belongs to no workspace)."
+wm.explain("editor", { topic: "geometry" }).reasons.filter((r) => r.effect === "limits");
+wm.inspect("editor").geometry;  // { requested: { command: "window/resize", fields: { width: 900 }, outcome: "adjusted", … },
+                                //   accepted: { …, width: 760 }, measured: { ok: false, reason: "stale", stale: true, … }, resolved }
+```
 
 ## `presentationContext(state)`
 

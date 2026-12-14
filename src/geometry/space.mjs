@@ -100,16 +100,26 @@ export const windowGeometry = (state, id, { measured, stage, stale = false } = {
   return usable && stale ? { ...answer, stale: true } : answer;
 };
 
-/** The answer without a measurement: stage rectangle, CSS-decided, or the resolved placement. */
-const placed = (state, win, id, stage) => {
-  if (win.status === "maximized" || win.status === "fullscreen") {
-    return finite(stage?.width) && finite(stage?.height) ? available({ x: 0, y: 0, width: stage.width, height: stage.height }, "stage") : unavailable("no-stage");
-  }
-  if (inTiledBase(state, win)) return unavailable("tiled");
+/**
+ * What decides where a window is, as a stable word: `"stage"` (maximized or fullscreen: the whole stage), `"layout"` (a
+ * tiled window: its workspace's layout), `"css"` (a dialog, sheet or notification, and an anchored popover, menu or
+ * tooltip: CSS positions it) or `"placement"` (a floating window: its own `placement`). Pure.
+ */
+export const positionedBy = (state, win) => {
+  if (win.status === "maximized" || win.status === "fullscreen") return "stage";
+  if (inTiledBase(state, win)) return "layout";
   // Mirrors `derive`'s presentFloating: a popover, menu or tooltip is anchored only to `anchor.to` or a *visible* parent.
   const anchored = win.anchor?.to || (win.parent && isVisible(state, win.parent));
   const positioned = win.role === "dialog" || win.role === "sheet" || win.role === "notification" || (["popover", "menu", "tooltip"].includes(win.role) && anchored);
-  if (positioned) return unavailable("css-positioned");
+  return positioned ? "css" : "placement";
+};
+
+/** The answer without a measurement: stage rectangle, CSS-decided, or the resolved placement. */
+const placed = (state, win, id, stage) => {
+  const how = positionedBy(state, win);
+  if (how === "stage") return finite(stage?.width) && finite(stage?.height) ? available({ x: 0, y: 0, width: stage.width, height: stage.height }, "stage") : unavailable("no-stage");
+  if (how === "layout") return unavailable("tiled");
+  if (how === "css") return unavailable("css-positioned");
   return resolvePlacement(win.placement, stage, { direction: state.config?.direction });
 };
 

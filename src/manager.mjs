@@ -5,7 +5,7 @@
  * derived presentation to a renderer on a schedule.
  */
 import { createState } from "./state/create.mjs";
-import { update, policyRunner } from "./state/update.mjs";
+import { update, replay, policyRunner } from "./state/update.mjs";
 import { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
 import { makeDisposable, whenDisposed } from "./lifecycle.mjs";
 import { same, snapshot } from "./state/diff.mjs";
@@ -20,7 +20,8 @@ import { placementOf, windowGeometry } from "./geometry/space.mjs";
 import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
-import { createGeometryPipeline } from "./state/policies.mjs";
+import { createGeometryPipeline, PIPELINE_COMMANDS } from "./state/policies.mjs";
+import { createEditSessions } from "./edit-session.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
@@ -116,6 +117,10 @@ const coalesce = (commands, command) => {
  * @param {object} [options.extensions] extra command handlers for update
  * @param {object[]} [options.policies] ordered geometry policies (preferences and requirements) that every floating
  *   `window/move`, `window/resize` and `window/detach` passes through; see `createGeometryPipeline`
+ * @param {object} [options.explain] the inspect/explain module (`import * as explain from "@johnhenry/window-algebra/explain"`):
+ *   installs `wm.inspect`, `wm.explain` and `wm.explainCommand`; the manager does not import it, so a bundle without it stays small
+ * @param {number} [options.companionDepth] how many hops of policy `companions` are followed (default 1: only the edited
+ *   window's own companions; up to 16, a chain a to b to c needs 2)
  * @param {object} [options.drops] extra/override drop interpreters for window/drop, keyed by layout type
  * @param {{ commit(renderTree, opts?): void, measure?(): object }} [options.renderer] the renderer for the
  *   focused output (single-output use)
@@ -154,6 +159,8 @@ export const createWindowManager = ({
   modifiers,
   extensions: extraHandlers,
   policies,
+  companionDepth,
+  explain,
   drops,
   renderer,
   renderers,
@@ -163,13 +170,16 @@ export const createWindowManager = ({
   onRejected,
   catalog,
 } = {}) => {
+  if (explain !== undefined && (explain === null || typeof explain !== "object" || typeof explain.inspectWindow !== "function" || typeof explain.explainWindow !== "function" || typeof explain.explainResult !== "function")) {
+    throw new TypeError('createWindowManager({ explain }): pass the module, import * as explain from "@johnhenry/window-algebra/explain".');
+  }
   const dropRegistry = { ...DROPS, ...drops };
   const handlers = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
   // The geometry policies wrap the handlers for floating geometry (the host's own included) rather than replace them.
   // `policies` must be an array when given (a malformed option is a programmer error, never ignored). The pipeline is
   // always installed: with no policy it has no opinion (the command is what it would have been, with no `policies`
   // field), and it carries the adapter's edge magnet, a built-in preference.
-  const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers });
+  const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers, companionDepth });
   const extensions = { ...handlers, ...pipeline.extensions };
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
@@ -222,6 +232,10 @@ export const createWindowManager = ({
   // (and puts back `redoBase`, the state before them), so the snapshots in
   // `history.future` stay the states the log replays to.
   let entries = [];
+  // The last geometry request seen for each window (what `inspect` reports as `requested`): `{ command, fields, outcome, edits, policies }`.
+  const lastGeometry = new Map();
+  // The history label of a gesture (an edit session's `label`), by its token; read when the gesture's step is recorded.
+  const gestureLabels = new Map();
   let undone = [];
   let transient = 0;
   let redoBase;
@@ -322,6 +336,24 @@ export const createWindowManager = ({
       : { ok: true, outcome: "unchanged", state: stateOf(), events: [], effects: [], edits: [] };
   };
 
+  const foreignRejection = () => ({ ok: false, outcome: "rejected", reason: "foreign-reference", category: failureCategory("foreign-reference") });
+  /** The installed explain module, or the `TypeError` that says how to install it. */
+  const explainer = (what) => {
+    if (!explain) throw new TypeError(`wm.${what}() needs the explain module: createWindowManager({ explain }) with import * as explain from "@johnhenry/window-algebra/explain".`);
+    return explain;
+  };
+  /**
+   * What a manager adds to a query: the last request, the registered policies and its own handlers; for `inspect` also the
+   * renderer's measurement (fresh or stale), which is read only then (`explain` never asks the renderer to measure).
+   */
+  const explainContext = (id, { output, stage } = {}, measures = false) => ({
+    ...(measures ? { measured: output === undefined ? api.measure() : api.measureOutput(output), stale: committed < requested } : {}),
+    stage,
+    last: lastGeometry.get(id),
+    policies: pipeline.describe(),
+    extensions,
+  });
+
   /** Derived presentation tree and compiled render tree, for an output (default: the focused one). */
   const present = (state = getState(), { output } = {}) => {
     const tree = derive(state, { layouts, modifiers, output });
@@ -362,6 +394,8 @@ export const createWindowManager = ({
 
   const notify = (events, command) => {
     if (disposed) return;
+    edits.noteEvents(events);
+    for (const event of events) if (event.type === "window/closed") lastGeometry.delete(event.id);
     // A copy: an observation added by a listener starts with the next notification; one removed (or disposed)
     // before its turn is skipped.
     for (const sub of [...subs]) if (subs.has(sub)) sub.notify(events, command);
@@ -526,7 +560,9 @@ export const createWindowManager = ({
    */
   const prepare = (input) => {
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
-    let command = input;
+    // With policies that hang companions off an edit, every geometry command is logged with the depth it ran at, so a replay
+    // under another configured `companionDepth` follows the log (a command that already names a depth keeps it).
+    let command = pipeline.chains && PIPELINE_COMMANDS.includes(input.type) && input.companionDepth === undefined ? { ...input, companionDepth: pipeline.companionDepth } : input;
     let foreign = false;
     // Replace one reference with its id (copying the command on first write). A `rule/*` command takes rule
     // handles; every other command takes window references.
@@ -575,8 +611,10 @@ export const createWindowManager = ({
   let staging = null;
   // Set when a transaction starts: the gesture open until then is closed, so a reused token begins a new step.
   let gestureBarrier = false;
+  // True while `dispose()` puts an open edit session's window back: that runs even inside a transaction callback.
+  let tearingDown = false;
   const guard = (what) => {
-    if (staging) throw new TypeError(`wm.${what}() cannot run inside a simulate()/transaction() callback; use the staged manager the callback receives.`);
+    if (staging && !tearingDown) throw new TypeError(`wm.${what}() cannot run inside a simulate()/transaction() callback; use the staged manager the callback receives.`);
   };
 
   /**
@@ -592,10 +630,36 @@ export const createWindowManager = ({
     return evaluate(input, second === undefined ? getState() : second, third).out;
   };
 
+  const GEOMETRY_COMMANDS = ["window/move", "window/resize", "window/detach"];
+  /** Remember what a geometry command asked for and got, for `inspect` / `explain` (a companion's entry says which window moved it). */
+  const noteGeometry = (command, out) => {
+    if (!GEOMETRY_COMMANDS.includes(command?.type) || typeof command.id !== "string") return;
+    const fields = {};
+    for (const field of ["x", "y", "width", "height"]) if (command[field] !== undefined) fields[field] = command[field];
+    const made = out.edits ?? [];
+    lastGeometry.set(command.id, {
+      command: command.type,
+      fields,
+      outcome: out.outcome,
+      ...(out.ok ? {} : { reason: out.reason, category: out.category }),
+      edits: made.filter((entry) => entry.id === command.id),
+      ...(out.policies === undefined ? {} : { policies: out.policies }),
+    });
+    for (const entry of made) {
+      if (entry.id === command.id) continue;
+      const earlier = lastGeometry.get(entry.id);
+      const mine = earlier?.via === command.id && earlier.sequence === made ? earlier : { command: command.type, fields: {}, outcome: out.outcome, edits: [], via: command.id, sequence: made };
+      mine.fields[entry.field] = entry.requested;
+      mine.edits.push(entry);
+      lastGeometry.set(entry.id, mine);
+    }
+  };
+
   const dispatch = (input, options) => {
     guard("dispatch");
     if (disposed) return reject(getState(), input, "disposed", options);
     const { command, out } = evaluate(input, getState(), options);
+    noteGeometry(command, out);
     const prior = getState();
     if (out.state !== getState()) {
       const last = entries[entries.length - 1];
@@ -607,7 +671,7 @@ export const createWindowManager = ({
         // pushed the pre-gesture state) and extend the entry. An ignored command
         // carrying the open gesture's token joins the gesture too.
         history = { ...history, present: out.state, future: [] };
-        entries[entries.length - 1] = { gesture: token, commands: coalesce(last.commands, command) };
+        entries[entries.length - 1] = { ...last, commands: coalesce(last.commands, command) };
         undone = [];
       } else if (skipsHistory(command)) {
         // Applied and logged, but not an undo step: `past` and `future` stay.
@@ -619,13 +683,16 @@ export const createWindowManager = ({
         entries.push({ command, ignored: true });
       } else {
         history = historyOn ? record(history, out.state) : { ...history, present: out.state };
-        entries.push(token != null ? { gesture: token, commands: [command] } : { command });
+        // An edit session's first command: the state it started from, so the session can be made one step (or none) when it ends.
+        if (token != null && edits.owns(token) && !runs.has(token)) runs.set(token, prior);
+        entries.push(token != null ? { gesture: token, commands: [command], ...(gestureLabels.has(token) ? { name: gestureLabels.get(token) } : {}) } : { command });
         undone = [];
         transient = 0;
         redoBase = undefined;
       }
     }
     noteRules(getState());
+    if (out.ok && out.state !== prior && GEOMETRY_COMMANDS.includes(command?.type)) edits.noteForeign(command, out);
     const wm = api;
     for (const effect of out.effects) {
       if (effect.type === "render") render(command);
@@ -712,7 +779,7 @@ export const createWindowManager = ({
         return Object.freeze(Object.keys(stage.state.windows).map(refFor));
       },
     };
-    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "subscribe", "subscribeGestures", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
+    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "beginEdit", "subscribe", "subscribeGestures", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
       staged[name] = unavailable(`wm.${name}`);
     }
     return Object.freeze(staged);
@@ -736,6 +803,8 @@ export const createWindowManager = ({
       const returned = fn(view);
       if (returned && typeof returned.then === "function") throw new TypeError("Use a synchronous callback: a transaction cannot wait.");
       out = stage.finish();
+      // The callback disposed the manager: nothing it staged is kept.
+      if (commit && disposed) return { ...reject(getState(), { type: "transaction" }, "disposed"), steps: [] };
     } finally {
       open = false;
       staging = null;
@@ -753,6 +822,8 @@ export const createWindowManager = ({
       return out;
     }
     if (out.steps.length === 0) return out;
+    for (const step of out.steps) noteGeometry(step.command, step);
+    for (const step of out.steps) if (step.ok && GEOMETRY_COMMANDS.includes(step.command?.type)) edits.noteForeign(step.command, step);
     const commands = stage.changed;
     const prior = getState();
     if (out.state !== prior) {
@@ -861,12 +932,71 @@ export const createWindowManager = ({
     let moved = 0;
     while (moved < steps && stepOnce(fn, direction)) moved += 1;
     if (moved === 0) return before;
+    supersede();
     if (getState() !== before) {
       render();
       notify([{ type: "history/changed" }, ...focusChange(before, getState())], null);
     }
     return getState();
   };
+
+  // Edit sessions: the state each one started from (before its first command), by gesture token.
+  const runs = new Map();
+
+  /**
+   * An edit session ended (`mode` is "commit" or "cancel"): make its history one step, or none, however many unrelated
+   * changes happened while it was open. The log from the session's first entry on is rebuilt from `before`, the state the
+   * session started from: the unrelated entries in order, then (on commit) the session's own commands as ONE entry; every
+   * snapshot is recomputed, and the result must reach the live state (it does for changes that do not touch what the
+   * session touched). When it does not (an unrelated change overwrote a companion the session moved, say), the whole tail
+   * becomes one step instead, so no step ever shows an uncommitted position. Always replays to the live state.
+   */
+  const settleRun = (token, mode) => {
+    const before = runs.get(token);
+    runs.delete(token);
+    if (before === undefined || undone.length > 0 || transient > 0) return;
+    const first = entries.findIndex((entry) => entry.gesture === token);
+    if (first === -1) return;
+    const tail = entries.slice(first);
+    const mine = tail.filter((entry) => entry.gesture === token);
+    const others = tail.filter((entry) => entry.gesture !== token);
+    if (mode === "commit" && others.length === 0) return;
+    const name = mine[0].name;
+    const session = { gesture: token, commands: mine.flatMap(stepCommands), ...(name === undefined ? {} : { name }) };
+    let rebuilt = mode === "commit" ? [...others, session] : others;
+    // The state before each step of the new tail, and where it ends.
+    let reached = before;
+    const pre = [];
+    for (const entry of rebuilt) {
+      if (!entry.ignored) pre.push(reached);
+      reached = replay(reached, stepCommands(entry), extensions);
+    }
+    // The state the rebuilt tail reaches is the live one (same value); it is kept as the present, so a cancel gives back the very state the session started from.
+    let present = reached;
+    if (!same(reached, getState())) {
+      rebuilt = [{ gesture: token, commands: tail.flatMap(stepCommands), ...(name === undefined ? {} : { name }) }];
+      pre.length = 0;
+      pre.push(before);
+      present = getState();
+    }
+    const steps = tail.filter((entry) => !entry.ignored).length;
+    entries.splice(first, entries.length - first, ...rebuilt);
+    if (historyOn) {
+      const past = [...history.past.slice(0, Math.max(0, history.past.length - steps)), ...pre];
+      while (past.length > history.limit) past.shift();
+      history = { ...history, past, present };
+    } else {
+      history = { ...history, present };
+    }
+  };
+
+  /** The state was replaced wholesale (undo, redo, load, reset): open edit sessions end and remembered requests no longer describe it. */
+  const supersede = () => {
+    edits.closeAll("superseded");
+    lastGeometry.clear();
+  };
+
+  const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, settle: settleRun, ended: (token) => runs.delete(token) });
 
   /** The command methods (`wm.focus(...)`, `wm.move(...)`, ...), over any `dispatch`: the manager's or a staged one's. */
   const commandMethods = (hooks) => {
@@ -1026,6 +1156,18 @@ export const createWindowManager = ({
     measure: () => renderer?.measure?.() ?? {},
 
     ...commandMethods({ dispatch, simulate, getState }),
+    /**
+     * Start a programmatic interactive edit of a floating window (`{ kind, edge, label, axis, aspect, center, bypass }`):
+     * `update` repeatedly, then `commit` (one labeled history step) or `cancel`. Returns the session, or a closed
+     * session carrying the rejection (`ok: false`, `reason`). See docs/api/manager.md, "Edit sessions".
+     */
+    beginEdit(target, options) {
+      guard("beginEdit");
+      const t = resolveTarget(target);
+      if (t.foreign) return edits.refuse(undefined, "foreign-reference");
+      if (disposed) return edits.refuse(t.id, "disposed");
+      return edits.begin(t.id, options);
+    },
     /** The identity reference for a window id (same object every time); see `refs`. */
     ref: makeRef,
     /** References to every window in the current state, in state order. */
@@ -1051,6 +1193,35 @@ export const createWindowManager = ({
       return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });
     },
 
+    /**
+     * Everything known about one window: requested vs accepted vs measured geometry (a stale or missing measurement is
+     * said so), size limits and their sources, visibility, focus, blocking, matching rules and the policies of the last
+     * edit. Pure data; the renderer's `measure()` is the only thing read at the edge. `{ output, stage }` as `rect`.
+     */
+    inspect(target, options = {}) {
+      const module = explainer("inspect");
+      const t = resolveTarget(target);
+      if (t.foreign) return foreignRejection();
+      return module.inspectWindow(getState(), t.id, explainContext(t.id, options, true));
+    },
+    /**
+     * Why a window is where it is, shown, focusable and positioned as it is, as coded reasons per topic (`geometry`,
+     * `visibility`, `focus`, `mode`, `rules`; `{ topic }` asks for one). Nothing is guessed.
+     */
+    explain(target, options = {}) {
+      const module = explainer("explain");
+      const t = resolveTarget(target);
+      if (t.foreign) return foreignRejection();
+      return module.explainWindow(getState(), t.id, { ...explainContext(t.id, options), ...(options.topic === undefined ? {} : { topic: options.topic }) });
+    },
+    /** A dry run of a command and why it is (not) available, before dispatching it: `{ ok, dryRun, available, reason?, because, context }`. */
+    explainCommand(input) {
+      const module = explainer("explainCommand");
+      const { command } = prepare(input);
+      // The same checks as `dispatch`: a disposed manager takes no commands, so none is available.
+      const out = disposed ? reject(getState(), command, "disposed") : evaluatePrepared(command, getState());
+      return module.explainResult(getState(), command, out);
+    },
     /**
      * Step back; `{ where(commands) }` goes back through the latest step whose commands satisfy it,
      * undoing any steps after it (so a host can undo layout changes only).
@@ -1129,7 +1300,7 @@ export const createWindowManager = ({
      */
     clone(overrides = {}) {
       guard("clone");
-      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, drops, history: historyOption, catalog, state: getState(), ...overrides });
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, companionDepth, explain, drops, history: historyOption, catalog, state: getState(), ...overrides });
     },
 
     /** Serialize the logical state (the WM topology is just data). */
@@ -1187,6 +1358,7 @@ export const createWindowManager = ({
       const moved = before !== baseline && !same(before, baseline);
       const forgets = mode === "clear" && (history.past.length > 0 || history.future.length > 0 || entries.length > 1 || undone.length > 0 || (entries.length === 1 && entries[0].load === undefined));
       if (!moved && !forgets) return { ok: true, outcome: "unchanged", state: before, events: [], effects: [], edits: [] };
+      supersede();
       if (mode === "clear") {
         history = createHistory(baseline, { limit: historyLimit });
         entries = [{ load: baseline }];
@@ -1224,6 +1396,7 @@ export const createWindowManager = ({
     const before = getState();
     // Continuous rule policies are brought in step first, so a restored state is consistent the moment it is installed.
     const { state: next, events: policyEvents, effects: policyEffects } = settlePolicies(given, policyRunner(extensions));
+    supersede();
     noteRules(next);
     history = historyOn ? record(history, next) : { ...history, present: next };
     entries.push({ load: next });
@@ -1243,7 +1416,14 @@ export const createWindowManager = ({
   // out, and commands, loads and undo do nothing from then on (dispatch is rejected `disposed`). Reads and `simulate`
   // keep working. The renderers given to it are the caller's: they are detached, not destroyed.
   makeDisposable(api, () => {
-    disposed = true;
+    // An unfinished edit session is cancelled while the manager can still put its window back.
+    tearingDown = true;
+    try {
+      edits.closeAll("disposed", { restore: true });
+    } finally {
+      tearingDown = false;
+      disposed = true;
+    }
     if (typeof lastToken?.cancel === "function") lastToken.cancel();
     for (const sub of subs) sub.close();
     subs.clear();

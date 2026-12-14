@@ -10,7 +10,8 @@
     "./layouts": "./src/layouts/index.mjs",
     "./css": "./src/css/compile.mjs",
     "./react": "./src/bindings/react.mjs",
-    "./element": "./src/bindings/element.mjs"
+    "./element": "./src/bindings/element.mjs",
+    "./explain": "./src/explain.mjs"
   },
   "publish": {
     "include": ["src/**/*.mjs", "src/**/*.d.mts", "README.md", "LICENSE", "jsr.json"]

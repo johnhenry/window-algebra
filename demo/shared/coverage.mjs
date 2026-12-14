@@ -195,6 +195,9 @@ export const CHECKLIST = [
     ["resolved-geometry", "wm.rect / wm.placement: a window's numeric rectangle (measured or from its placement) or the explicit reason there is none"],
     ["geometry-edits", "wm.move / wm.resize / wm.edit take object patches; omitted fields are preserved and a mixed edit is one command"],
     ["gesture-intent", "gesture intent on window/move and window/resize: original placement, grabbed edge or corner, stable id, start/update/commit/cancel phases, pointer/touch/keyboard/programmatic source"],
+    ["edit-sessions", "wm.beginEdit(target, options): a programmatic interactive edit with update, commit (one labeled history step) and cancel (Escape, lost pointer capture), axis lock, aspect, centered resize, snap bypass and disposal"],
+    ["explain", "wm.inspect / wm.explain / wm.explainCommand: requested vs accepted vs measured geometry, coded reasons for limits, rules, policies, visibility, focus and mode, and a dry run of why a command is unavailable"],
+    ["companion-chains", "companionDepth: a policy's companions followed through the companions' own hooks (bounded, cycle-checked, atomic)"],
     ["geometry-policies", "createWindowManager({ policies }): ordered geometry policies; weighted preferences, required restrictions, companions (atomic multi-window), dry runs, bypass, effective and suppressed policies in the result"],
     ["createOverlay", "createOverlay({ root, wm }): a pointer-transparent annotation layer in the stage root, independent of the layout tree and of window surfaces"],
     ["overlay-kinds", "overlay annotations: guide, distance, outline (group), preview, invalid, and interactive handle; a `render` hook draws custom kinds"],
@@ -379,7 +382,7 @@ export const PAGES = [
       "window/toggle-floating", "size-hints", "tiled-aspect-ratio",
       "anchor-positioner-css", "anchor-positioner-fallback", "positionPopup", "positioner-flip", "positioner-slide",
       "positioner-resize", "positioner-gravity", "resolved-geometry", "geometry-edits",
-      "gesture-intent", "geometry-policies",
+      "gesture-intent", "geometry-policies", "edit-sessions", "explain", "companion-chains",
     ],
   },
   {

@@ -335,7 +335,7 @@ export type PolicyLease =
   | { overridden: true }
   | { claimed: string[] };
 /** A governed field as `rulesFor(...).governed` reports it. */
-export type GovernedField = { state: "applied"; rule: string; value: unknown; keys?: string[] } | { state: "overridden" } | { state: "claimed"; keys: string[] };
+export type GovernedField = { state: "applied"; rule: string; value: unknown; keys?: string[] } | { state: "displaced"; rule: string; value: unknown; current: unknown; keys?: string[] } | { state: "overridden" } | { state: "claimed"; keys: string[] };
 
 // ------------------------------------------------------------------ config
 

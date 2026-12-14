@@ -15,7 +15,8 @@
  *   final geometry (stage bounds, a visibility rule). Requirements run after every preference, are repaired by
  *   `constrain` until they agree, and every `check` is run on the final proposal, so a later policy cannot undo one.
  *   They cannot be bypassed. Requirements that cannot hold together reject the command.
- * - any policy may add `companions(rect, ctx)`: edits to other windows, applied atomically with the primary one.
+ * - any policy may add `companions(rect, ctx)`: edits to other windows, applied atomically with the primary one. With
+ *   `companionDepth` above 1 the companions' own `companions` are followed too (bounded, cycle-checked, still atomic).
  *
  * It is a set of command handlers (`createGeometryPipeline(policies).extensions`) wrapping the built-in ones, so it
  * works in the pure `update`, `batch`, `replay`, simulations and the manager alike, with no manager involved, and
@@ -35,6 +36,9 @@ const MOVE_FIELDS = Object.freeze(["x", "y"]);
 export const PIPELINE_COMMANDS = Object.freeze(["window/move", "window/resize", "window/detach"]);
 /** The two kinds of policy. */
 export const POLICY_KINDS = Object.freeze(["preference", "requirement"]);
+
+/** The most hops a companion chain may be followed (`companionDepth`); 1, the default, is the edited window's own companions only. */
+export const MAX_COMPANION_DEPTH = 16;
 
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -251,6 +255,32 @@ const magnetOf = (command) => {
 
 const FLIP = { e: "w", w: "e", ne: "nw", nw: "ne", se: "sw", sw: "se" };
 
+const close = (a, b) => Math.abs(a - b) < 1e-6;
+
+/**
+ * Keeping a resize anchored after the requirements changed a size. A resize that grabs the west (north) edge moves `x` (`y`)
+ * so the east (south) edge stays put; a centered one moves it so the center stays put. When a requirement then gives the
+ * window another width (height), the position is recomputed from that same fixed edge (or center). Only for a resize that
+ * really was anchored that way (read from the proposal and the window as it is), and a requirement that moved the position
+ * itself wins. `null` when nothing moves.
+ */
+const reanchor = (proposal, final, current, kind, intent) => {
+  if (kind !== "resize" || !intent.edge || intent.edge === "pinch") return null;
+  // The grabbed edge is physical; positions are measured from the inline-start edge, so an rtl stage is mirrored.
+  const edge = intent.direction === "rtl" ? intent.edge.replace(/[ew]/, (side) => FLIP[side]) : intent.edge;
+  const out = {};
+  for (const [position, size, low] of [["x", "width", "w"], ["y", "height", "n"]]) {
+    if (![proposal, final, current].every((rect) => finite(rect[position]) && finite(rect[size]))) continue;
+    if (close(proposal[size], final[size]) || !close(proposal[position], final[position])) continue;
+    if (!close(proposal[size], current[size]) && close(proposal[position] + proposal[size] / 2, current[position] + current[size] / 2)) {
+      out[position] = proposal[position] + proposal[size] / 2 - final[size] / 2;
+    } else if (edge.includes(low) && close(proposal[position] + proposal[size], current[position] + current[size])) {
+      out[position] = proposal[position] + proposal[size] - final[size];
+    }
+  }
+  return Object.keys(out).length ? out : null;
+};
+
 /**
  * The built-in edge magnet: a preference (weight 1, listed after every host policy) that pulls the proposal's edges onto
  * the edges of `command.magnet.targets` (rects in the window's own coordinates) within `command.magnet.distance`. It
@@ -276,7 +306,10 @@ const magnetPrefer = (rect, ctx) => {
 };
 
 /** Build the extension handlers that run the pipeline. */
-export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
+export const createGeometryPipeline = (given, { extensions: inner, companionDepth = 1 } = {}) => {
+  if (!Number.isInteger(companionDepth) || companionDepth < 1 || companionDepth > MAX_COMPANION_DEPTH) {
+    throw new TypeError(`companionDepth must be an integer from 1 to ${MAX_COMPANION_DEPTH} (1: only the edited window's own companions).`);
+  }
   const policies = normalizePolicies(given);
   if (policies.some((policy) => policy.name === MAGNET)) throw new TypeError(`Geometry policy name "${MAGNET}" is reserved for the built-in edge magnet.`);
   const builtin = Object.freeze({ name: MAGNET, kind: "preference", order: policies.length, weight: 1, prefer: magnetPrefer });
@@ -291,6 +324,8 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
     policies: info,
   });
   const orderOf = (name) => everything.find((p) => p.name === name).order;
+  /** The depth a command runs with: the one the manager logged with it (so a replay follows the original), else the configured one. */
+  const depthOf = (command) => (Number.isInteger(command.companionDepth) && command.companionDepth >= 1 && command.companionDepth <= MAX_COMPANION_DEPTH ? command.companionDepth : companionDepth);
 
   const handler = (state, command) => {
     // No policy and no magnet data: the pipeline has no opinion, and the command is exactly what it would have been.
@@ -365,7 +400,13 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
       }
       const proposal = { ...start, ...Object.fromEntries(Object.entries(decided).map(([field, item]) => [field, item.value])) };
 
-      const settled = settle(proposal, ctx, reqs, open);
+      let settled = settle(proposal, ctx, reqs, open);
+      const anchored = reanchor(proposal, settled.rect, current, kind, intent);
+      if (anchored) {
+        // The requirements hold for the re-anchored position too (and win over it where they move it again).
+        const again = settle({ ...settled.rect, ...anchored }, ctx, reqs, open);
+        settled = { rect: again.rect, changedBy: { ...settled.changedBy, ...again.changedBy } };
+      }
       const final = settled.rect;
 
       // A preference whose accepted value did not survive the requirements is suppressed, naming the requirement.
@@ -385,38 +426,64 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
       info.effective.sort((a, b) => orderOf(a.name) - orderOf(b.name));
       suppressed.sort((a, b) => orderOf(a.name) - orderOf(b.name));
 
-      // Companions: edits to other windows, derived from the final rect, validated by the same requirements.
-      const companions = new Map();
-      for (const policy of active) {
-        if (!policy.companions) continue;
-        const answer = call(policy, "companions", frozen(final), ctx);
-        if (answer === undefined || answer === null) continue;
-        if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object keyed by window id" });
-        for (const [id, patch] of guard(policy, "companions", () => Object.entries(answer))) {
-          if (id === win.id) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, id, reason: "a companion cannot be the window being edited" });
-          const other = Object.hasOwn(state.windows, id) ? state.windows[id] : undefined;
-          if (!other) throw new PolicyFault("unknown-window", "missing", { policy: policy.name, id });
-          if (inTiledBase(state, other)) throw new PolicyFault("companion-not-floating", "conflict", { policy: policy.name, id });
-          const fields = readAnswer(policy, patch, FIELDS, "companions");
-          const entry = companions.get(id) ?? { values: {}, by: {} };
-          for (const [field, value] of Object.entries(fields)) {
-            if (field in entry.values && !Object.is(entry.values[field], value)) throw new PolicyFault("conflicting-companions", "conflict", { id, field, policies: [entry.by[field], policy.name] });
-            entry.values[field] = value;
-            entry.by[field] = policy.name;
-          }
-          companions.set(id, entry);
-        }
-      }
+      // Companions: edits to other windows, derived from the final rect of the window they hang off and validated by
+      // the same requirements. With `companionDepth > 1` the companions' own `companions` hooks are followed too, level
+      // by level (breadth first, so the order is deterministic), up to that depth. Every hop is settled before anything is
+      // applied, so one rejection anywhere keeps the state.
       const extra = [];
-      for (const [id, entry] of companions) {
-        const other = state.windows[id];
-        const cur = pick(other.placement, FIELDS);
-        const wanted = { ...cur, ...entry.values };
-        // The companion's own edit kind: a resize when its size changes, else a move.
-        const ckind = FIELDS.some((field) => isExtentField(field) && finite(wanted[field]) && !Object.is(wanted[field], cur[field])) ? "resize" : "move";
-        const cctx = Object.freeze({ ...ctx, id, window: readonly(other), kind: ckind, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: win.id }) });
-        const ended = withCompanion(id, () => settle(wanted, cctx, reqs, FIELDS.filter((field) => finite(wanted[field]))).rect);
-        extra.push({ id, current: cur, final: ended, requested: entry.values, ctx: cctx });
+      /** Every window that is part of this edit so far: what it settles at, what was asked of it, and how we got there. */
+      const settledIds = new Map([[win.id, { rect: final, asked: start, path: [win.id], by: [] }]]);
+      let level = [{ id: win.id, rect: final, ctx, path: [win.id] }];
+      for (let depth = 1; depth <= depthOf(command) && level.length > 0; depth += 1) {
+        const requests = new Map();
+        for (const source of level) {
+          for (const policy of active) {
+            if (!policy.companions) continue;
+            const answer = call(policy, "companions", frozen(source.rect), source.ctx);
+            if (answer === undefined || answer === null) continue;
+            if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object keyed by window id" });
+            for (const [id, patch] of guard(policy, "companions", () => Object.entries(answer))) {
+              if (id === source.id) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, id, reason: "a companion cannot be the window being edited" });
+              const other = Object.hasOwn(state.windows, id) ? state.windows[id] : undefined;
+              if (!other) throw new PolicyFault("unknown-window", "missing", { policy: policy.name, id });
+              const fields = readAnswer(policy, patch, FIELDS, "companions");
+              const settled = settledIds.get(id);
+              if (settled) {
+                // A window already in this edit (an earlier hop, or the edited window itself): asking it for what it already
+                // has is fine (a cycle that converges), asking for something else is not.
+                for (const [field, value] of Object.entries(fields)) {
+                  if (Object.is(settled.rect[field], value) || Object.is(settled.asked[field], value)) continue;
+                  if (source.path.includes(id)) throw new PolicyFault("companion-cycle", "conflict", { policy: policy.name, id, field, path: [...source.path, id] });
+                  throw new PolicyFault("conflicting-companions", "conflict", { id, field, policies: [...new Set([...settled.by, policy.name])] });
+                }
+                continue;
+              }
+              if (inTiledBase(state, other)) throw new PolicyFault("companion-not-floating", "conflict", { policy: policy.name, id });
+              const entry = requests.get(id) ?? { values: {}, by: {}, of: source };
+              for (const [field, value] of Object.entries(fields)) {
+                if (field in entry.values && !Object.is(entry.values[field], value)) throw new PolicyFault("conflicting-companions", "conflict", { id, field, policies: [entry.by[field], policy.name] });
+                entry.values[field] = value;
+                entry.by[field] = policy.name;
+              }
+              requests.set(id, entry);
+            }
+          }
+        }
+        level = [];
+        for (const [id, entry] of requests) {
+          const other = state.windows[id];
+          const cur = pick(other.placement, FIELDS);
+          const wanted = { ...cur, ...entry.values };
+          // The companion's own edit kind: a resize when its size changes, else a move.
+          const ckind = FIELDS.some((field) => isExtentField(field) && finite(wanted[field]) && !Object.is(wanted[field], cur[field])) ? "resize" : "move";
+          const path = [...entry.of.path, id];
+          const cctx = Object.freeze({ ...ctx, id, window: readonly(other), kind: ckind, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: entry.of.id, depth, path: Object.freeze([...path]) }) });
+          const ended = withCompanion(id, () => settle(wanted, cctx, reqs, FIELDS.filter((field) => finite(wanted[field]))).rect);
+          const by = [...new Set(Object.values(entry.by))];
+          extra.push({ id, current: cur, final: ended, requested: entry.values, ctx: cctx, depth, of: entry.of.id, by });
+          settledIds.set(id, { rect: ended, asked: entry.values, path, by });
+          level.push({ id, rect: ended, ctx: cctx, path });
+        }
       }
 
       // Hand the settled proposal to the command handler: the command's own fields plus whatever a policy changed.
@@ -451,7 +518,9 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
         if (!sameFinite(kept, item.final)) withCompanion(item.id, () => verify({ ...item.final, ...kept }, Object.freeze({ ...item.ctx, stored: true }), reqs, FIELDS.filter((field) => finite(kept[field]))));
         for (const field of changed) edits.push(edit(item.id, field, field in item.requested ? item.requested[field] : item.current[field], next.windows[item.id].placement[field]));
       }
-      info = { ...info, companions: extra.map((item) => item.id) };
+      // With a chain allowed, say so when the last allowed hop was reached: the windows it moved were not asked for companions of their own.
+      const reached = depthOf(command) > 1 && extra.some((item) => item.depth === depthOf(command));
+      info = { ...info, companions: extra.map((item) => item.id), ...(depthOf(command) > 1 && extra.length ? { hops: extra.map((item) => ({ id: item.id, of: item.of, depth: item.depth, policies: item.by })) } : {}), ...(reached ? { depthLimitReached: true } : {}) };
       return { state: next, events, effects, edits, policies: info };
     } catch (error) {
       if (error instanceof PolicyFault) return rejection(state, command, error, info);
@@ -483,6 +552,9 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
     /** Extension handlers (`{ "window/move": …, "window/resize": …, "window/detach": … }`) for `update`, `batch`, `replay` and `createWindowManager`. */
     extensions: Object.freeze(Object.fromEntries(PIPELINE_COMMANDS.map((type) => [type, handler]))),
     describe: () => describePolicies(policies),
+    /** Do any of these policies hang other windows off an edit (`companions`)? The manager then logs the depth with each geometry command. */
+    chains: policies.some((policy) => typeof policy.companions === "function"),
+    companionDepth,
   });
 };
 

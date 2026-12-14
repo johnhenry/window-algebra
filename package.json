@@ -38,6 +38,10 @@
       "types": "./src/bindings/element.d.mts",
       "default": "./src/bindings/element.mjs"
     },
+    "./explain": {
+      "types": "./src/explain.d.mts",
+      "default": "./src/explain.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -113,6 +117,9 @@
       ],
       "element": [
         "src/bindings/element.d.mts"
+      ],
+      "explain": [
+        "src/explain.d.mts"
       ]
     }
   }

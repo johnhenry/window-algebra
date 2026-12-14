@@ -7,6 +7,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 ## Contents
 
 - [Rejected, not thrown](#rejected-not-thrown)
+- [The result contract](#the-result-contract)
 - [Every rejection reason](#every-rejection-reason)
 - [What throws](#what-throws)
 
@@ -24,6 +25,23 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `attachPopouts().popOut` | a `command/rejected` result (`popup-blocked`, `unknown-window`, `blocked`), with state and DOM untouched |
 | `matchRules` | an uncompilable `titleRegex` simply doesn't match |
 
+## The result contract
+
+Every answer that says whether something worked has the same fields, and no other name for them (there is no `code`, anywhere):
+
+| Field | Meaning |
+| --- | --- |
+| `ok` | `outcome !== "rejected"` |
+| `outcome` | `applied`, `adjusted`, `unchanged` or `rejected` |
+| `reason` | on a rejection: the stable machine reason (the table below) |
+| `category` | on a rejection: `invalid`, `missing`, `conflict` or `failed` |
+| `detail?` | on a rejection: what that reason carries (a policy, a field, a window) |
+| `message?` | optional words, never required and never the thing to match on; this library puts none in a result |
+
+`inspect`, `explain` and the reason objects use `reason` for the same kind of name (`{ reason, effect, ...detail }`), and `describeReason(reason, messages?)` turns one into words.
+
+**An explanation is not a result.** `wm.explainCommand` / `explainCommand` / `explainResult` return `{ ok: true, dryRun: true, available, wouldBe, because, context, ... }`. That `ok` only says the explanation was produced. What dispatching the command would return is nested in `wouldBe` (`{ ok, outcome, reason?, category?, detail?, edits?, policies? }`), and `available` is `wouldBe.ok`. A rejected dry run is therefore `ok: true, available: false, wouldBe: { ok: false, reason, category }`: read `wouldBe` for the answer to "would it work?". `inspect`/`explain` of a window that does not exist are plain rejections (`ok: false`, `reason: "unknown-window"` or `foreign-reference`, `category: "missing"`), because there is nothing to explain. An edit session's calls (`update`, `commit`, `cancel`) answer with the usual result plus session fields (`proposal`, `summary`, `unrestored`).
+
 ## Every rejection reason
 
 `reason` is the stable machine code. `category` is a closed set of four, the same four Constrain uses: `invalid` (malformed input), `missing` (names something that does not exist), `conflict` (well formed, but refused) and `failed` (an extension threw). An extension's `command/rejected` event may carry its own `category`, honoured only when it is one of the four; anything else is inferred from `reason`, and an unknown reason is `conflict`.
@@ -32,7 +50,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | --- | --- |
 | invalid | `invalid-command`, `invalid-id`, every `invalid-*` and `missing-*` reason (`invalid-geometry`, `invalid-config`, `missing-id`, ...), `unknown-command`, and the unknown enum values `unknown-layer`, `unknown-layout`, `unknown-mode`, `unknown-role`, `unknown-status`, `unknown-zone` |
 | missing | `unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`, `unknown-rule`, `foreign-reference` |
-| conflict | `duplicate-id`, `duplicate-rule-id`, `disposed`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, ... and any extension reason not listed |
+| conflict | `duplicate-id`, `duplicate-rule-id`, `disposed`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, `companion-cycle`, `edit-in-progress`, `edit-closed`, `not-floating`, ... and any extension reason not listed |
 | failed | `handler-threw`, `invalid-policy-result`, `policy-threw` |
 
 | Reason | Commands (or source) |
@@ -59,7 +77,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-ratio` | `layout/set-ratio` |
 | `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
 | `invalid-intent` | `window/move`, `window/resize` (a [gesture intent](./manager.md#gesture-intent) that is malformed) |
-| `policy-violation`, `incompatible-requirements`, `companion-not-floating`, `conflicting-companions` | the [geometry policy pipeline](./manager.md#geometry-policies) (`category` conflict, `detail` names the policies). `policy-violation` is the only reason a failed `check` is rejected with; the check's own reason is `detail.reason`, so it can never shadow a built-in one. A companion that does not exist is `unknown-window` (missing); a companion whose stored geometry breaks a requirement carries `detail.companion` |
+| `policy-violation`, `incompatible-requirements`, `companion-not-floating`, `conflicting-companions`, `companion-cycle` | the [geometry policy pipeline](./manager.md#geometry-policies) (`category` conflict, `detail` names the policies). `policy-violation` is the only reason a failed `check` is rejected with; the check's own reason is `detail.reason`, so it can never shadow a built-in one. A companion that does not exist is `unknown-window` (missing); a companion whose stored geometry breaks a requirement carries `detail.companion`. `companion-cycle` is a chain of companions ([`companionDepth`](./manager.md#companions-of-companions)) that came back to a window it had already edited, asking for different values (`detail.path`) |
+| `edit-in-progress`, `edit-closed`, `not-floating` | [edit sessions](./manager.md#edit-sessions-beginedit) (`wm.beginEdit`; `category` conflict): another session is open (`detail.id`), the session already ended (`detail.status`: `committed`, `cancelled`, `disposed`, `superseded`, `target-removed`), or the window is not floating (positioned by a layout, maximized or fullscreen). The same session also answers `unknown-window` (missing), `foreign-reference` (missing), `disposed` and `invalid-geometry` |
 | `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw, in any hook or while its answer was read (`category` failed; `detail.policy`, `detail.hook`) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
@@ -75,7 +94,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-rule` | `rule/add`, `rule/replace` (malformed rule, a `set` field a continuous rule cannot hold, or a replacement whose `id` differs) |
 | `unknown-rule` | `rule/replace`, `rule/remove`, `rule/enable`, `rule/disable`, `rule/toggle`, `rule/move` (no rule has that id: a stale handle) |
 | `duplicate-rule-id` | `rule/add`, `rules/set`, `config/set { rules }` (an id held twice) |
-| `disposed` | the manager, after `wm.dispose()`: every command, `transaction`, `batch`, `restoreState` and `reset` |
+| `disposed` | the manager, after `wm.dispose()`: every command, `transaction`, `batch`, `restoreState` and `reset` (and `wm.explainCommand`, which runs the same checks: nothing is available) |
 | `invalid-urgent` | `window/set-urgent` |
 | `invalid-sticky` | `window/set-sticky` |
 | `no-urgent-window` | `focus/urgent` |

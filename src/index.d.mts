@@ -5,6 +5,7 @@
  * Runs in Node, workers and browsers.
  */
 import type { LayoutNode, ViewNode } from "./types/tree.mjs";
+import type { WindowInspection, WindowExplanation, TopicExplanation, CommandExplanation, ExplainTopic, UnknownWindow, ExplainModule } from "./explain.d.mts";
 import type {
   Bounds,
   BuiltInLayoutSpec,
@@ -290,8 +291,10 @@ export interface PolicyReport {
   bypassed?: "tiled" | "cancel" | "restore" | "invalid-intent" | "invalid-geometry" | "missing";
   /** Requirements a `bypass` named; they cannot be skipped. */
   refusedBypass?: string[];
-  /** Other windows edited atomically with this one. */
+  /** Other windows edited atomically with this one (every hop, in the order they were applied). */
   companions?: string[];
+  /** With `companionDepth` above 1: each companion, the window it hangs off, how many hops from the edited window and the policies that asked for it. */
+  hops?: { id: string; of: string; depth: number; policies: string[] }[];
 }
 /** An accepted command (`ok: true`). */
 export interface Succeeded {
@@ -790,6 +793,17 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
    * (preferences and requirements; see `createGeometryPipeline`). They wrap `extensions` rather than replace them.
    */
   policies?: ReadonlyArray<GeometryPolicy>;
+  /**
+   * How many hops of policy `companions` are followed: 1 (the default) is the edited window's own companions, 2 also
+   * their companions (a chain a to b to c), up to `MAX_COMPANION_DEPTH`. Throws `TypeError` outside 1 to 16.
+   */
+  companionDepth?: number;
+  /**
+   * Installs the inspect/explain module (`import * as explain from "@johnhenry/window-algebra/explain"`), which turns on
+   * `wm.inspect`, `wm.explain` and `wm.explainCommand`. The manager does not import it itself, so a bundle that never
+   * asks "why?" does not carry it. Without it those methods throw `TypeError`. Throws `TypeError` for a value that is not the module.
+   */
+  explain?: ExplainModule;
   drops?: DropRegistry;
   /** Renders the focused output. */
   renderer?: Renderer;
@@ -862,8 +876,8 @@ export interface PolicyContext {
   current: Readonly<ProposedRect>;
   /** The proposal before any policy. */
   requested: Readonly<ProposedRect>;
-  /** For a companion edit `kind` is the companion's own: `resize` when its size changes, else `move`. Set when the policy is validating a companion edit; `of` is the primary window. */
-  companion?: { of: string };
+  /** For a companion edit `kind` is the companion's own: `resize` when its size changes, else `move`. Set when the policy is validating a companion edit or asked for that companion's own `companions`: `of` is the window it hangs off, `depth` the hops from the edited window (1 for a direct companion) and `path` the ids from the edited window to this one. */
+  companion?: { of: string; depth: number; path: readonly string[] };
   /** Set when a requirement is re-checked on what the command handler stored (after size limits). */
   stored?: true;
 }
@@ -903,7 +917,9 @@ export interface GeometryPipeline {
   describe(): PolicyDescription[];
 }
 /** Build the pipeline. `options.extensions` are the handlers it wraps (a host's own geometry handlers). Throws `TypeError` for a malformed policy. */
-export function createGeometryPipeline(policies: ReadonlyArray<GeometryPolicy>, options?: { extensions?: Extensions }): GeometryPipeline;
+export function createGeometryPipeline(policies: ReadonlyArray<GeometryPolicy>, options?: { extensions?: Extensions; companionDepth?: number }): GeometryPipeline;
+/** The most hops `companionDepth` allows. */
+export const MAX_COMPANION_DEPTH: 16;
 export function describePolicies(policies: ReadonlyArray<GeometryPolicy>): PolicyDescription[];
 export const POLICY_KINDS: readonly ["preference", "requirement"];
 export const PIPELINE_COMMANDS: readonly ["window/move", "window/resize", "window/detach"];
@@ -915,6 +931,117 @@ export function validIntent(intent: unknown): intent is GestureIntent;
 export function createGestureIntent(options: { id?: string; kind: GestureKind; phase?: GesturePhase; edge?: GestureEdge; origin?: Partial<Placement>; source?: GestureSource; direction?: "ltr" | "rtl" }): GestureIntent;
 export function logicalSides(edge: GestureEdge | undefined, direction?: "ltr" | "rtl"): { inline?: "start" | "end"; block?: "start" | "end" } | undefined;
 
+
+// ------------------------------------------------------------------ edit sessions (wm.beginEdit)
+
+export type EditKind = "move" | "resize";
+export type EditAxis = "x" | "y";
+/** The per-update modifiers of an edit session (also accepted as session options, where they are the defaults). */
+export interface EditModifiers {
+  /** Lock the edit to one axis: a move keeps the other coordinate, a resize changes only that dimension. Outranks `aspect`. `null` or `undefined`: no lock. */
+  axis?: EditAxis | null;
+  /** Resize only: keep a width / height ratio (`true`: the starting one; a number: that one). Window size limits still win. */
+  aspect?: boolean | number | null;
+  /** Resize only: resize around the center (a delta counts twice and the opposite edge mirrors the grabbed one). */
+  center?: boolean;
+  /** Skip the geometry policies' preferences (snapping, magnets): `true` for all, or names. Requirements are never skipped. */
+  bypass?: boolean | string[];
+}
+export interface EditOptions extends EditModifiers {
+  /** Default `"move"`. */
+  kind?: EditKind;
+  /** Resize only (default `"se"`): the grabbed edge or corner, physical (on screen). */
+  edge?: ResizeEdge;
+  /** The undo and redo label of the session's history step (1 to 128 characters). Default: the command's own title. */
+  label?: string;
+  /** Where the edit comes from, as the gesture intent's `source` (default `"programmatic"`). */
+  source?: GestureSource;
+  /** Edge data for the built-in magnet preference, as on a pointer gesture. */
+  magnet?: { distance: number; targets: Rect[] };
+}
+/**
+ * One update: the pointer displacement since the session began (`dx`, `dy`, physical: positive is right and down on
+ * screen; a missing component keeps its previous value), or absolute fields (`x`, `y` and, for a resize, `width`,
+ * `height`), which merge into the session's running request. Not both in one call.
+ */
+export type EditInput = { dx?: number; dy?: number } | Partial<Point<number | "center"> & Size>;
+export type EditSessionStatus = "open" | "committed" | "cancelled" | "superseded" | "target-removed" | "disposed";
+export interface EditSummary {
+  /** The session's gesture id. */
+  id: string;
+  target: string;
+  kind: EditKind;
+  label?: string;
+  from: Partial<Placement>;
+  to: Partial<Placement>;
+  /** Updates that changed something. */
+  updates: number;
+  /** Whether any step was adjusted (a policy or size limit changed a request). */
+  adjusted: boolean;
+}
+/**
+ * What `update`, `commit` and `cancel` return: the usual result, plus the geometry the update proposed, for a commit the
+ * summary, and for a cancel `unrestored`: the windows a policy moved along that something else moved afterwards, which a cancel leaves where they are.
+ */
+export type EditResult = (Succeeded & { proposal?: ProposedRect; summary?: EditSummary; unrestored?: string[] }) | (Rejected & { proposal?: ProposedRect; cancelled?: true; restored?: boolean });
+/**
+ * A programmatic interactive edit (`wm.beginEdit`): repeated `update`s, then `commit` (one labeled history step) or
+ * `cancel` (everything goes back, no history step). Disposal cancels unfinished work; use `using`. Closed sessions answer
+ * every call with an `edit-closed` rejection.
+ */
+export interface EditSession extends Disposable {
+  readonly ok: true;
+  /** The gesture token every command of the session carries. */
+  readonly id: string;
+  readonly target: string;
+  readonly kind: EditKind;
+  readonly edge: ResizeEdge | undefined;
+  readonly source: GestureSource;
+  readonly label: string | undefined;
+  /** The placement the session began from. */
+  readonly origin: Readonly<Partial<Placement>>;
+  readonly status: EditSessionStatus;
+  readonly open: boolean;
+  /** No longer takes edits (committed, cancelled, superseded, removed or disposed). */
+  readonly closed: boolean;
+  /** Updates that changed something. */
+  readonly updates: number;
+  /** Propose a geometry. A refused update leaves the session open. Throws `TypeError` for malformed input or modifiers. */
+  update(input: EditInput, modifiers?: EditModifiers): EditResult;
+  /** End and keep. With `input`, that is the final proposal (one command); a refused commit puts everything back (`cancelled: true`). */
+  commit(input?: EditInput, modifiers?: EditModifiers): EditResult;
+  /** End and undo: the window and every window a policy moved with it go back; unrelated changes stay (a companion someone else moved meanwhile stays too, named in `unrestored`). No history step is left. */
+  cancel(): EditResult;
+  dispose(): void;
+}
+/** `beginEdit`'s refusal: a closed session that carries the rejection (`unknown-window`, `not-floating`, `edit-in-progress`, `foreign-reference`, `disposed`) and answers every call with it. */
+export interface RejectedEditSession extends Rejected, Disposable {
+  readonly status: "rejected";
+  readonly open: false;
+  readonly closed: true;
+  update(input?: EditInput, modifiers?: EditModifiers): Rejected;
+  commit(input?: EditInput, modifiers?: EditModifiers): Rejected;
+  cancel(): Rejected;
+  dispose(): void;
+}
+export const EDIT_KINDS: readonly EditKind[];
+export const EDIT_MODIFIERS: readonly (keyof EditModifiers)[];
+/** The geometry an edit proposes (pure): see `src/interaction/edit.mjs` for the precedence. `{ ok: false, reason }` when the placement has no number a delta needs. */
+export function proposeEdit(options: {
+  kind: EditKind;
+  edge?: ResizeEdge;
+  direction?: "ltr" | "rtl";
+  origin: Partial<Placement>;
+  raw: { delta: { dx: number; dy: number } } | { fields: Partial<Point<number | "center"> & Size> };
+  constraints?: Constraints;
+  modifiers?: EditModifiers;
+}): { ok: true; patch: Partial<Placement> } | { ok: false; reason: string; detail?: { field?: string; reason?: string } };
+
+// ------------------------------------------------------------------ inspect and explain (types only; the functions are in the `./explain` entry)
+
+export type PositionedBy = "stage" | "layout" | "css" | "placement";
+export function positionedBy(state: State, win: WindowRecord): PositionedBy;
+
 /** A callback result that is not a promise: an async callback is a type error (and a run-time `TypeError`). */
 export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;
 /** What a staged manager does not offer: history, subscriptions, rendering and nested runs. */
@@ -922,6 +1049,7 @@ export type StagedUnavailable =
   | "subscribe" | "observe" | "observeWindow" | "observeSelector" | "subscribeWindow" | "subscribeSelector"
   | "dispose" | "closed" | "own" | "rule" | "snapshot" | "restoreState" | "reset" | "clone" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
   | "transaction" | "batch" | "simulate" | "dispatch" | "render" | "setRenderer" | "measure" | "measureOutput" | "rect" | "present"
+  | "beginEdit" | "inspect" | "explain" | "explainCommand"
   | "log" | "origin" | "drops" | "extensions" | "policies";
 /**
  * The manager a `simulate(fn)`/`transaction(fn)` callback receives: the same command methods, applied to a staged state.
@@ -962,6 +1090,19 @@ export interface WindowManager<C extends { type: string } = never> {
   readonly extensions: Extensions | undefined;
   /** The geometry policies in effect, as data (empty without the `policies` option). */
   readonly policies: PolicyDescription[];
+  /**
+   * Start a programmatic interactive edit of a floating window: `update` repeatedly, then `commit` or `cancel` (see
+   * `EditSession`). One session at a time per manager. A refusal (`unknown-window`, `not-floating`, `edit-in-progress`,
+   * `foreign-reference`, `disposed`) is a closed session with `ok: false` and the rejection. Throws `TypeError` for malformed options.
+   */
+  beginEdit(target: WindowTarget, options?: EditOptions): EditSession | RejectedEditSession;
+  /** Everything known about one window: requested, accepted and measured geometry, size limits, visibility, focus, blocking, rules, policies. Needs `createWindowManager({ explain })`. */
+  inspect(target: WindowTarget, options?: { output?: string; stage?: Size }): WindowInspection | UnknownWindow;
+  /** Why a window is where it is, shown, focusable and positioned as it is, as coded reasons; `topic` asks for one. */
+  explain(target: WindowTarget, options?: { output?: string; stage?: Size }): WindowExplanation | UnknownWindow;
+  explain<T extends ExplainTopic>(target: WindowTarget, options: { topic: T; output?: string; stage?: Size }): TopicExplanation<T> | UnknownWindow;
+  /** A dry run of a command and why it is (not) available, before dispatching it. */
+  explainCommand(command: Command | C): CommandExplanation;
   /** `listener(state, events, command)` after every dispatch, undo, redo and load. Returns an idempotent unsubscribe function. */
   subscribe(listener: Listener<Command | C>): () => void;
   /** `listener({ intent, command, result })` after every dispatched command that carries a gesture `intent`, changed, unchanged or rejected (a `commit` that changes nothing sends no `subscribe` notification). Returns an idempotent unsubscribe function. */

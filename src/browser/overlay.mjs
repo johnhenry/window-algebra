@@ -72,6 +72,7 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
   const defer = schedule ?? createFrameScheduler();
   const entries = new Map(); // id → { annotation, element, session, cleanup, geometry, label }
   let seq = 0;
+  let sessionSeq = 0; // a session's unique number: two sessions may share a name
   const adapters = new Set(); // gesturePreview adapters, released with the overlay
   let disposedFlag = false;
 
@@ -406,7 +407,8 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
       get closed() {
         return entries.get(entry.id) !== entry;
       },
-      update: (patch) => (entries.get(entry.id) === entry ? api.update(entry.id, patch) : undefined),
+      // A handle belongs to whoever drew the annotation, so its update speaks for the owner.
+      update: (patch) => (entries.get(entry.id) === entry ? scope(entry.session).update(entry.id, patch) : undefined),
       remove: () => entries.get(entry.id) === entry && api.remove(entry.id),
     };
     return Object.freeze(handle);
@@ -417,6 +419,11 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     checkAnnotation(annotation);
     const id = annotation.id ?? `annotation-${++seq}`;
     const existing = entries.get(id);
+    // An annotation belongs to whoever drew it: another session (or the overlay itself) cannot take it over by reusing its id.
+    if (existing && existing.session !== session) {
+      const owner = (e) => (e ? `${e.name ?? "a session"} (session ${e.uid})` : "the overlay");
+      throw new TypeError(`Annotation "${id}" belongs to ${owner(existing.session)}; use another id (or remove it first with overlay.remove("${id}")).`);
+    }
     if (existing && (existing.annotation.kind === "handle") !== (annotation.kind === "handle")) drop(existing);
     let entry = entries.get(id);
     if (entry) {
@@ -487,6 +494,13 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     clear: ({ kind } = {}) => {
       for (const entry of [...entries.values()]) if (entry.session === session && (kind === undefined || entry.annotation.kind === kind)) drop(entry);
     },
+    /** Change one of this scope's own annotations in place; another owner's is refused, as `show` refuses it. */
+    update(id, patch) {
+      const entry = entries.get(id);
+      if (!entry) return undefined;
+      if (!plain(patch) || "id" in patch) throw new TypeError("update(id, patch): patch is an object without an id.");
+      return put({ ...entry.annotation, ...patch }, session);
+    },
   });
 
   const api = {
@@ -498,13 +512,8 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     show: (annotation) => put(annotation, undefined),
     /** Make the overlay's own annotations exactly `list` (keyed by `id`; ones without an id are always new). Sessions' annotations stay. */
     set: (list) => scope(undefined).set(list),
-    /** Change an annotation in place: `patch` is merged into it. Returns its handle, or `undefined` for an unknown id. */
-    update(id, patch) {
-      const entry = entries.get(id);
-      if (!entry) return undefined;
-      if (!plain(patch) || "id" in patch) throw new TypeError("update(id, patch): patch is an object without an id.");
-      return put({ ...entry.annotation, ...patch }, entry.session);
-    },
+    /** Change one of the overlay's own annotations in place: `patch` is merged into it. A session's annotation is its own to change (`session.update`). Returns its handle, or `undefined` for an unknown id. */
+    update: (id, patch) => scope(undefined).update(id, patch),
     remove(id) {
       const entry = entries.get(id);
       if (entry) drop(entry);
@@ -527,7 +536,7 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
      * the difference is the caller's). A disposed or ended session refuses further `show`/`set`.
      */
     session(name = `session-${++seq}`) {
-      const session = { name, ended: false };
+      const session = { name, uid: ++sessionSeq, ended: false };
       const inner = scope(session);
       const live = (fn) => (...args) => {
         if (session.ended) throw new TypeError(`The overlay session "${name}" has ended.`);
@@ -541,8 +550,10 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
       return makeDisposable(
         {
           name,
+          id: session.uid,
           show: live(inner.show),
           set: live(inner.set),
+          update: live(inner.update),
           clear: inner.clear,
           commit: end,
           cancel: end,

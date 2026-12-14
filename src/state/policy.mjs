@@ -248,7 +248,11 @@ const reconcileWindow = (ctx, id) => {
         continue;
       }
       // Taken back (not applied again) when the rules change or what the rule waited for can be there again.
-      if (!ctx.rulesChanged && !ctx.retry.has(field)) continue;
+      if (!ctx.rulesChanged && !retries(ctx, field, here())) {
+        // Say so once, when the field first moves out from under the lease (`governedFields` keeps saying `displaced`).
+        if (was && same(access.read(was, lease.applied), lease.applied)) note("displaced", { rule: lease.rule });
+        continue;
+      }
       displaced = true;
     }
     // A rule that names more placement keys than the lease holds: the new keys' base is what they hold now.
@@ -309,6 +313,22 @@ const windowSetChanged = (before, after) => {
   return a.length !== b.length || b.some((key) => !Object.hasOwn(before.windows ?? {}, key));
 };
 
+const outputOf = (state, win) => state.workspaces?.[win.workspace]?.output;
+
+/** The outputs whose fullscreen window left fullscreen (or closed) and that now have no fullscreen window at all. */
+const screensFreed = (before, after) => {
+  const freed = new Set();
+  for (const win of Object.values(before.windows ?? {})) {
+    if (win.status !== "fullscreen" || after.windows[win.id]?.status === "fullscreen") continue;
+    const output = outputOf(before, win);
+    if (!Object.values(after.windows).some((other) => other.status === "fullscreen" && outputOf(after, other) === output)) freed.add(output);
+  }
+  return freed;
+};
+
+/** Is `field` of window `win` to be taken back now? Only a status policy is limited to the outputs whose screen was freed. */
+const retries = (ctx, field, win) => ctx.retry.has(field) && (field !== "status" || ctx.freed.has(outputOf(ctx.after, win)));
+
 /**
  * Bring every window the change could affect in line with the continuous rules. `null` when nothing moved (the
  * common case: no continuous rule exists and the rule list did not change), else `{ state, events, effects }`.
@@ -326,7 +346,11 @@ export const reconcilePolicies = (before, after, run, command) => {
   const retry = new Set();
   if (!rulesChanged && spacesChanged(before, after) && asks(rules, "workspace")) retry.add("workspace");
   if (!rulesChanged && windowSetChanged(before, after) && asks(rules, "anchor")) retry.add("anchor");
-  const ctx = { state: after, before, after, events: [], effects: [], rulesChanged, retry, run, user: userOf(command) };
+  // A fullscreen window that leaves fullscreen (or closes) frees its output's screen: a status policy another window
+  // displaced is tried again, but only for a window on an output that was freed (another output's fullscreen window still owns its screen).
+  const freed = !rulesChanged && asks(rules, "status") ? screensFreed(before, after) : new Set();
+  if (freed.size > 0) retry.add("status");
+  const ctx = { state: after, before, after, events: [], effects: [], rulesChanged, retry, freed, run, user: userOf(command) };
   for (const id of Object.keys(after.windows)) {
     const win = ctx.state.windows[id];
     if (!win) continue;
@@ -339,10 +363,15 @@ export const reconcilePolicies = (before, after, run, command) => {
 /** The continuous fields a window is governed by right now: `{ field: { state, rule?, value? } }`. */
 export const governedFields = (win) =>
   Object.fromEntries(
-    Object.entries(win.policy ?? {}).map(([field, lease]) => [
-      field,
-      lease.overridden ? { state: "overridden" } : lease.rule === undefined ? { state: "claimed", keys: lease.claimed } : { state: "applied", rule: lease.rule, value: lease.applied, ...(lease.claimed ? { keys: lease.claimed } : {}) },
-    ]),
+    Object.entries(win.policy ?? {}).map(([field, lease]) => {
+      if (lease.overridden) return [field, { state: "overridden" }];
+      if (lease.rule === undefined) return [field, { state: "claimed", keys: lease.claimed }];
+      const keys = lease.claimed ? { keys: lease.claimed } : {};
+      // The field moved out from under the lease without the user touching it (another window took the screen, a
+      // workspace went away): the rule still holds it and takes it back when it can. Only the fields the lease governs are compared.
+      const now = FIELDS[field].read(win, lease.applied);
+      return [field, same(now, lease.applied) ? { state: "applied", rule: lease.rule, value: lease.applied, ...keys } : { state: "displaced", rule: lease.rule, value: lease.applied, current: now, ...keys }];
+    }),
   );
 
 /**

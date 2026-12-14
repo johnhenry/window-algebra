@@ -14,6 +14,7 @@ Every entry point ships declarations, and every `package.json` export has a `typ
 | `@johnhenry/window-algebra/css` | `src/css/compile.d.mts` |
 | `@johnhenry/window-algebra/react` | `src/bindings/react.d.mts` |
 | `@johnhenry/window-algebra/element` | `src/bindings/element.d.mts` |
+| `@johnhenry/window-algebra/explain` | `src/explain.d.mts` |
 
 They live next to the source (`.d.mts` beside `.mjs`), so `files: ["src"]` already ships them; the shared vocabulary is in `src/types/` (`state`, `commands`, `events`, `tree`, `render`). `moduleResolution` `node16`/`nodenext`/`bundler` read the `exports` map; an older `node10` resolver reads `typesVersions`. The browser entry's types use the DOM lib (`Element`, `Document`); the root entry's do not.
 
