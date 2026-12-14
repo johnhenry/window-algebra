@@ -128,12 +128,15 @@ export const finish = (before, command, out, options) => {
   let result;
   if (rejection) {
     result = { ok: false, outcome: "rejected", state: before, events, effects: [], reason: rejection.reason, category: failureCategory(rejection.reason, rejection.category) };
+    if (rejection.detail !== undefined) result.detail = rejection.detail;
   } else {
     const state = out.state === before || same(before, out.state) ? before : out.state;
     const edits = out.edits ?? [];
     const outcome = edits.some(isAdjusted) ? "adjusted" : state === before ? "unchanged" : "applied";
     result = { ok: true, outcome, state, events, effects: dedupeEffects(out.effects ?? []), edits };
   }
+  // The geometry policy pipeline reports which policies applied and which were suppressed (see `policies.mjs`).
+  if (out.policies !== undefined) result.policies = out.policies;
   if (options?.context) result.change = summarize(before, [{ index: 0, command, result, before, after: result.state }], result.state);
   return result;
 };

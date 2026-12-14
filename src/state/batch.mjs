@@ -33,7 +33,7 @@ export const createStaging = (base, run, options = {}) => {
       if (result.ok) current = result.state;
       const index = entries.length;
       entries.push({ index, command, result, before, after: current });
-      if (!result.ok && !failed) failed = { index, command, reason: result.reason, category: result.category };
+      if (!result.ok && !failed) failed = { index, command, reason: result.reason, category: result.category, ...(result.detail === undefined ? {} : { detail: result.detail }) };
       return result;
     },
     /** The commands that changed the staged state, in order (what a replay of the log needs). */
@@ -46,12 +46,13 @@ export const createStaging = (base, run, options = {}) => {
         command,
         ok: result.ok,
         outcome: result.outcome,
-        ...(result.ok ? { edits: result.edits } : { reason: result.reason, category: result.category }),
+        ...(result.ok ? { edits: result.edits } : { reason: result.reason, category: result.category, ...(result.detail === undefined ? {} : { detail: result.detail }) }),
+        ...(result.policies === undefined ? {} : { policies: result.policies }),
       }));
       let result;
       if (failed) {
         const events = entries[failed.index].result.events.filter(isRejection);
-        result = { ok: false, outcome: "rejected", state: base, events, effects: [], reason: failed.reason, category: failed.category, failed, steps };
+        result = { ok: false, outcome: "rejected", state: base, events, effects: [], reason: failed.reason, category: failed.category, ...(failed.detail === undefined ? {} : { detail: failed.detail }), failed, steps };
       } else {
         const state = current === base || same(base, current) ? base : current;
         const edits = entries.flatMap((entry) => entry.result.edits);

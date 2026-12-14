@@ -20,6 +20,7 @@ import { placementOf, windowGeometry } from "./geometry/space.mjs";
 import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
+import { createGeometryPipeline } from "./state/policies.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
@@ -52,7 +53,7 @@ const checkOptions_ = (what, options, allowed) => {
 };
 
 const MIGRATION = "see docs/migration/0.2.0.md";
-const META_KEYS = ["gesture", "immediate", "history"];
+const META_KEYS = ["gesture", "immediate", "history", "intent", "bypass"];
 const FIELDS = {
   move: ["x", "y"],
   resize: ["width", "height"],
@@ -113,6 +114,8 @@ const coalesce = (commands, command) => {
  * @param {object} [options.layouts] extra layout interpreters for derive
  * @param {object} [options.modifiers] extra/override layout modifiers for derive (see `MODIFIERS`)
  * @param {object} [options.extensions] extra command handlers for update
+ * @param {object[]} [options.policies] ordered geometry policies (preferences and requirements) that every floating
+ *   `window/move`, `window/resize` and `window/detach` passes through; see `createGeometryPipeline`
  * @param {object} [options.drops] extra/override drop interpreters for window/drop, keyed by layout type
  * @param {{ commit(renderTree, opts?): void, measure?(): object }} [options.renderer] the renderer for the
  *   focused output (single-output use)
@@ -150,6 +153,7 @@ export const createWindowManager = ({
   layouts,
   modifiers,
   extensions: extraHandlers,
+  policies,
   drops,
   renderer,
   renderers,
@@ -160,7 +164,10 @@ export const createWindowManager = ({
   catalog,
 } = {}) => {
   const dropRegistry = { ...DROPS, ...drops };
-  const extensions = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
+  const handlers = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
+  // The geometry policies wrap the handlers for floating geometry (the host's own included) rather than replace them.
+  const pipeline = policies?.length ? createGeometryPipeline(policies, { extensions: handlers }) : null;
+  const extensions = pipeline ? { ...handlers, ...pipeline.extensions } : handlers;
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
   const initial = settlePolicies(given).state;
@@ -941,6 +948,10 @@ export const createWindowManager = ({
     batch: (commands, options) => (guard("batch"), applyBatch(commands, options)),
     /** The drop-interpreter registry in effect (DROPS plus the `drops` option). */
     drops: dropRegistry,
+    /** The geometry policies in effect, as data (name, kind, weight, order, hooks); empty without the `policies` option. */
+    get policies() {
+      return pipeline ? pipeline.describe() : [];
+    },
     /** Command handlers passed to `update` (the `extensions` option plus custom drops), for pure dry runs. */
     extensions,
     /**

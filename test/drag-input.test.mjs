@@ -240,7 +240,9 @@ describe("floating drags coalesce into one history step", () => {
     for (let i = 1; i <= 5; i++) t.move(20 + i * 10, 20 + i);
     t.up(70, 25);
     assert.deepEqual([t.wm.state.windows.a.placement.x, t.wm.state.windows.a.placement.y], [60, 15]);
-    assert.equal(t.commands.filter((c) => c.type === "window/move").length, 5);
+    // Five pointermoves, then the commit phase (which changes nothing here, so it leaves no trace).
+    assert.equal(t.commands.filter((c) => c.type === "window/move" && c.intent.phase !== "commit").length, 5);
+    assert.equal(t.commands.filter((c) => c.intent?.phase === "commit").length, 1);
     assert.equal(t.wm.log.length, logBefore + 1, "the drag logs as one command");
     assert.deepEqual(replay(t.wm.origin, t.wm.log), t.wm.getState());
     t.wm.undo();
