@@ -2,7 +2,8 @@
  * Pure read-only queries over state.
  */
 import { LAYERS } from "./create.mjs";
-export { matchRules, validRules, MATCH_FIELDS, SET_FIELDS } from "./rules.mjs";
+export { matchRules, effectiveRules, listRules, findRule, validRules, validRule, MATCH_FIELDS, SET_FIELDS, CONTINUOUS_FIELDS, LIFETIMES } from "./rules.mjs";
+export { rulesFor, governedFields } from "./policy.mjs";
 
 export const getWindow = (state, id) => state.windows[id];
 

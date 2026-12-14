@@ -59,7 +59,7 @@ Focus moves into the input on open and returns to the element that had it on clo
 | `restoreFocus` | Default `true`. |
 | `injectStyles` | Default `true`: add `THEME_CSS` and `PALETTE_CSS` once to `document.head` (`style[data-wm-palette-style]`). With `false`, supply the rules yourself; they read only `--wa-*` [theme tokens](./theming.md). |
 
-Returns `{ open({ query }?), close(), toggle(), isOpen, element, detach() }`. `element` is the backdrop (`[data-wm-palette-backdrop]`).
+Returns `{ open({ query }?), close(), toggle(), isOpen, element, dispose(), detach() }` (`dispose()` and `detach()` are the same idempotent release). `element` is the backdrop (`[data-wm-palette-backdrop]`).
 
 `parseShortcut(shortcut)` and `matchesShortcut(parsed, keydownEvent)` are exported for custom bindings.
 

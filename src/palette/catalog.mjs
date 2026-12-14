@@ -107,6 +107,13 @@ export const COMMAND_CATALOG = Object.freeze({
   // ---- configuration
   "config/set": entry("Change configuration", "Configuration", [json("patch", "Config patch as JSON, e.g. {\"gap\": 8}", { spread: true })], { keywords: "settings gap inset" }),
   "rules/set": entry("Set window rules", "Configuration", [json("rules", "Rules as JSON array")], { keywords: "match" }),
+  "rule/add": entry("Add rule", "Configuration", [json("rule", "Rule as JSON, e.g. {\"match\": {\"app\": \"term\"}, \"set\": {\"mode\": \"floating\"}}")], { keywords: "policy match" }),
+  "rule/replace": entry("Replace rule", "Configuration", [text("id", "Rule id"), json("rule", "New rule as JSON")], { keywords: "policy edit" }),
+  "rule/remove": entry("Remove rule", "Configuration", [text("id", "Rule id")], { keywords: "policy delete" }),
+  "rule/enable": entry("Enable rule", "Configuration", [text("id", "Rule id")], { keywords: "policy on" }),
+  "rule/disable": entry("Disable rule", "Configuration", [text("id", "Rule id")], { keywords: "policy off" }),
+  "rule/toggle": entry("Toggle rule", "Configuration", [text("id", "Rule id")], { keywords: "policy" }),
+  "rule/move": entry("Reorder rule", "Configuration", [text("id", "Rule id"), num("index", "Position (0 = first)")], { keywords: "policy order" }),
 });
 
 // ------------------------------------------------------------------ availability

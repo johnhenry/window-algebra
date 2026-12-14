@@ -2,14 +2,19 @@
  * Declarative window rules (xmonad ManageHooks / i3 for_window / EWMH window
  * types): `config.rules` is an ordered array of
  *
- *   { match: { role?, id?, idPrefix?, title?, titleRegex?, app?, parent? },
- *     set:   { mode?, layer?, workspace?, placement?, status?, draggable?, constraints?, anchor? } }
+ *   { id, match: { role?, id?, idPrefix?, title?, titleRegex?, app?, parent? },
+ *     set:   { mode?, layer?, workspace?, placement?, status?, draggable?, constraints?, anchor? },
+ *     enabled?, priority?, lifetime? }
  *
- * matched against a window at `window/create` time (see `update.mjs`).
- * Within one rule's `match`, every present field must agree (AND); a rule
- * with no `match` (or an empty one) matches every window. Rules apply in
- * array order and later rules override earlier ones field-by-field; whatever
- * fields the create command sets explicitly always win over any rule.
+ * - `id` is the rule's stable handle (assigned by the core when absent, never reused by a generated id).
+ * - `enabled` (default true): a disabled rule stays in the list and matches nothing it would apply.
+ * - `priority` (default 0): rules apply from the lowest priority to the highest, so a higher one wins field by
+ *   field; equal priorities keep list order (a later rule wins a tie).
+ * - `lifetime`: `"creation"` (default) applies once, to a window as it is created (a default); `"continuous"`
+ *   is a policy kept while the window matches (see `policy.mjs`; its `set` is limited to `CONTINUOUS_FIELDS`).
+ *
+ * Within one rule's `match`, every present field must agree (AND); a rule with no `match` (or an empty one)
+ * matches every window. Whatever fields the create command sets explicitly always win over any rule.
  *
  * Rules stay JSON-serializable: `titleRegex` is a regex *source* string, not
  * a `RegExp` instance, and is compiled fresh each time it is tested.
@@ -18,6 +23,10 @@ import { LAYERS, ROLES, STATUSES } from "./create.mjs";
 
 /** Recognised `match` keys. */
 export const MATCH_FIELDS = Object.freeze(["role", "id", "idPrefix", "title", "titleRegex", "app", "parent"]);
+/** The `set` keys a `"continuous"` rule may hold: plain record fields that can be kept in step and given back. */
+export const CONTINUOUS_FIELDS = Object.freeze(["draggable", "constraints"]);
+/** Rule lifetimes. */
+export const LIFETIMES = Object.freeze(["creation", "continuous"]);
 /** Recognised `set` keys — the same window fields a rule may override. */
 export const SET_FIELDS = Object.freeze(["mode", "layer", "workspace", "placement", "status", "draggable", "constraints", "anchor"]);
 
@@ -54,10 +63,17 @@ const matches = (match, win) => {
 export const matchRules = (state, win) =>
   (state.config.rules ?? []).reduce((acc, rule, index) => (isPlainObject(rule) && matches(rule.match, win) ? [...acc, index] : acc), []);
 
+const validRuleId = (id) => typeof id === "string" && id !== "" && !(id in Object.prototype);
+
 const isValidRule = (rule) => {
   if (!isPlainObject(rule)) return false;
-  const { match, set, ...rest } = rule;
+  const { match, set, id, enabled, priority, lifetime, ...rest } = rule;
   if (Object.keys(rest).length > 0) return false;
+  if (id !== undefined && !validRuleId(id)) return false;
+  if (enabled !== undefined && typeof enabled !== "boolean") return false;
+  if (priority !== undefined && !(typeof priority === "number" && Number.isFinite(priority))) return false;
+  if (lifetime !== undefined && !LIFETIMES.includes(lifetime)) return false;
+  if (lifetime === "continuous" && set !== undefined && isPlainObject(set) && Object.keys(set).some((key) => !CONTINUOUS_FIELDS.includes(key))) return false;
   if (match !== undefined) {
     if (!isPlainObject(match)) return false;
     for (const key of Object.keys(match)) if (!MATCH_FIELDS.includes(key)) return false;
@@ -82,8 +98,86 @@ const isValidRule = (rule) => {
   return true;
 };
 
-/** Is `rules` a well-formed, JSON-serializable rule list? */
+/** Is `rules` a well-formed, JSON-serializable rule list? (Ids are optional here; the core assigns them.) */
 export const validRules = (rules) => Array.isArray(rules) && rules.every(isValidRule);
+/** Is `rule` one well-formed rule? */
+export const validRule = isValidRule;
+
+/** A rule in its stored form: defaults (`enabled: true`, `priority: 0`, `lifetime: "creation"`) are not stored. */
+const canonical = (rule, id) => {
+  const { id: _given, enabled, priority, lifetime, ...rest } = rule;
+  return {
+    id,
+    ...rest,
+    ...(enabled === false ? { enabled: false } : {}),
+    ...(priority ? { priority } : {}),
+    ...(lifetime === "continuous" ? { lifetime } : {}),
+  };
+};
+
+/** The explicit ids in `rules` that are repeated, if any. */
+const hasDuplicateIds = (rules) => {
+  const seen = new Set();
+  for (const rule of rules) {
+    if (rule.id === undefined) continue;
+    if (seen.has(rule.id)) return true;
+    seen.add(rule.id);
+  }
+  return false;
+};
+
+/**
+ * Give every rule an id and its canonical form. Rules with an id keep it (that is how a bulk replacement keeps a
+ * handle valid); the others get `rule-<n>` from the state's `ruleSeq` counter, which only goes up, so a removed
+ * rule's generated id is never handed out again. Returns `{ rules, seq }`, or `{ reason }` for repeated ids.
+ */
+export const assignRuleIds = (state, rules) => {
+  if (hasDuplicateIds(rules)) return { reason: "duplicate-rule-id" };
+  const taken = new Set(rules.filter((rule) => rule.id !== undefined).map((rule) => rule.id));
+  let seq = state.ruleSeq ?? 0;
+  const out = rules.map((rule) => {
+    if (rule.id !== undefined) return canonical(rule, rule.id);
+    let id;
+    do id = `rule-${++seq}`;
+    while (taken.has(id));
+    taken.add(id);
+    return canonical(rule, id);
+  });
+  return { rules: out, seq };
+};
+
+/** One rule as a plain view with every default spelled out. */
+export const ruleView = (rule, index) => ({
+  id: rule.id,
+  index,
+  enabled: rule.enabled !== false,
+  priority: rule.priority ?? 0,
+  lifetime: rule.lifetime ?? "creation",
+  match: rule.match ?? {},
+  set: rule.set ?? {},
+});
+
+/** Every rule as a view, in list order. */
+export const listRules = (state) => (state.config.rules ?? []).map(ruleView);
+
+/** The index of the rule with this id, or -1. */
+export const findRule = (state, id) => (state.config.rules ?? []).findIndex((rule) => rule?.id === id);
+
+/** Does the list hold an enabled continuous rule? */
+export const hasContinuous = (rules) => (rules ?? []).some((rule) => rule?.lifetime === "continuous" && rule.enabled !== false);
+
+/** Indices in application order: lowest priority first (the highest wins), ties in list order. */
+const inOrder = (rules, indices) => [...indices].sort((a, b) => (rules[a].priority ?? 0) - (rules[b].priority ?? 0) || a - b);
+
+/**
+ * The rules that would act on `win`: enabled, matching, in application order (indices into `config.rules`).
+ * `lifetime` narrows to `"creation"` or `"continuous"`. This is `matchRules` minus the disabled ones, ordered.
+ */
+export const effectiveRules = (state, win, { lifetime } = {}) => {
+  const rules = state.config.rules ?? [];
+  const wanted = matchRules(state, win).filter((index) => rules[index].enabled !== false && (lifetime === undefined || (rules[index].lifetime ?? "creation") === lifetime));
+  return inOrder(rules, wanted);
+};
 
 /**
  * Fold matched rules' `set` patches into one object, later rules overriding

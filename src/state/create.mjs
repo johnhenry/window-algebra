@@ -14,7 +14,7 @@ export const STATUSES = Object.freeze(["normal", "minimized", "maximized", "full
  * The current state shape's version. Bump this and add a step to `MIGRATIONS`
  * (see `state/migrate.mjs`) whenever a change to the state shape needs one.
  */
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 
 /** The id of the output every state starts with (sway-style: single output until more are created). */
 export const DEFAULT_OUTPUT = "primary";
@@ -142,6 +142,8 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
   );
   if (list.length === 0) throw new TypeError("createState(): at least one workspace is required.");
   const output = createOutput({ id: DEFAULT_OUTPUT, workspaces: list.map((ws) => ws.id) });
+  // Rules given here get their ids the same way `rules/set` gives them.
+  const ruled = config.rules === undefined ? undefined : numberRules(config.rules);
   return {
     version: STATE_VERSION,
     config: {
@@ -150,7 +152,10 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
       drag: { ...DEFAULT_CONFIG.drag, ...config.drag },
       urgency: { ...DEFAULT_CONFIG.urgency, ...config.urgency },
       snap: { ...DEFAULT_CONFIG.snap, ...config.snap },
+      ...(ruled ? { rules: ruled.rules } : {}),
     },
+    /** Counter behind generated rule ids (`rule-<n>`); only goes up, so a removed rule's id is never reused. */
+    ruleSeq: ruled ? ruled.seq : 0,
     windows: {},
     workspaces: Object.fromEntries(list.map((ws) => [ws.id, ws])),
     workspaceOrder: list.map((ws) => ws.id),
@@ -174,6 +179,24 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
     /** Ids of windows currently marked urgent, oldest first. */
     urgent: [],
   };
+};
+
+/** Ids for a rule list given to `createState` (see `assignRuleIds`; duplicates and malformed lists throw). */
+const numberRules = (rules) => {
+  if (!Array.isArray(rules)) throw new TypeError("createState(): config.rules must be an array.");
+  const ids = rules.map((rule) => rule?.id).filter((id) => id !== undefined);
+  if (new Set(ids).size !== ids.length) throw new TypeError("createState(): config.rules has a repeated rule id.");
+  const taken = new Set(ids);
+  let seq = 0;
+  const out = rules.map((rule) => {
+    if (rule?.id !== undefined) return rule;
+    let id;
+    do id = `rule-${++seq}`;
+    while (taken.has(id));
+    taken.add(id);
+    return { id, ...rule };
+  });
+  return { rules: out, seq };
 };
 
 /** Normalise a window description into a full window record. */

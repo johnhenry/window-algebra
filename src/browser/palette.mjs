@@ -18,6 +18,7 @@
  * open on its last field with the reason shown.
  */
 import { THEME_CSS } from "../css/theme.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 import { paletteEntries, fieldChoices, isTextField, defaultValue, parseField, buildCommand, fuzzyMatch } from "../palette/catalog.mjs";
 
 /** The palette's rules; every visual value is a `--wa-*` token (see css/theme.mjs). */
@@ -452,18 +453,21 @@ export const createPalette = (options = {}) => {
   };
   if (shortcuts.length) doc.addEventListener("keydown", onKey, true);
 
-  return {
-    open: openPalette,
-    close,
-    toggle: () => (open ? close() : openPalette()),
-    get isOpen() {
-      return open;
+  return makeDisposable(
+    {
+      open: openPalette,
+      close,
+      toggle: () => (open ? close() : openPalette()),
+      get isOpen() {
+        return open;
+      },
+      element: backdrop,
     },
-    element: backdrop,
-    detach() {
+    () => {
       if (open) close();
       if (shortcuts.length) doc.removeEventListener("keydown", onKey, true);
       backdrop.remove();
     },
-  };
+    ["detach"],
+  );
 };

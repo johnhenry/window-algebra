@@ -144,4 +144,4 @@ attachStage(host, {
 }) → { wm, renderer, sync, palette, popouts, detach() }   // sync/palette/popouts are the handles, or null; the element's getters return these
 ```
 
-It commits once, then re-commits after dispatches, coalesced to one commit per frame (a bare `requestAnimationFrame`; outside a browser it falls back to a 16 ms timer, so pass `schedule: immediateScheduler` in tests). `detach()` unsubscribes, detaches input and destroys the renderer.
+It commits once, then re-commits after dispatches, coalesced to one commit per frame (a bare `requestAnimationFrame`; outside a browser it falls back to a 16 ms timer, so pass `schedule: immediateScheduler` in tests). `dispose()` (`detach()` is the same call; `using` works) unsubscribes, detaches input, destroys the renderer, drops the commit still queued for the next frame and releases the optional extras. It is idempotent and leaves the manager you passed alone; see [Disposal](./browser.md#disposal).

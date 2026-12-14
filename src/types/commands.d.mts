@@ -376,6 +376,40 @@ export interface RulesSet extends CommandMeta {
   type: "rules/set";
   rules: Rule[];
 }
+/** Add one rule. `index` is where it ends up (default: the end). */
+export interface RuleAdd extends CommandMeta {
+  type: "rule/add";
+  rule: Rule;
+  index?: number;
+}
+/** Replace a rule's definition, keeping its id and place; `enabled` stays as it was unless the new rule says. */
+export interface RuleReplace extends CommandMeta {
+  type: "rule/replace";
+  id: string;
+  rule: Rule;
+}
+export interface RuleRemove extends CommandMeta {
+  type: "rule/remove";
+  id: string;
+}
+export interface RuleEnable extends CommandMeta {
+  type: "rule/enable";
+  id: string;
+}
+export interface RuleDisable extends CommandMeta {
+  type: "rule/disable";
+  id: string;
+}
+export interface RuleToggle extends CommandMeta {
+  type: "rule/toggle";
+  id: string;
+}
+/** Move a rule so it sits at `index` in the list. */
+export interface RuleMove extends CommandMeta {
+  type: "rule/move";
+  id: string;
+  index: number;
+}
 
 // ------------------------------------------------------------------ the union
 
@@ -438,7 +472,14 @@ export type Command =
   | LayoutResizeSplit
   | LayoutToggle
   | ConfigSet
-  | RulesSet;
+  | RulesSet
+  | RuleAdd
+  | RuleReplace
+  | RuleRemove
+  | RuleEnable
+  | RuleDisable
+  | RuleToggle
+  | RuleMove;
 
 /** The command type strings (`COMMANDS` at runtime). */
 export type CommandType = Command["type"];

@@ -16,7 +16,7 @@ Every state carries a `version`, and a state saved by one build can be loaded by
 
 | Export | Description |
 | --- | --- |
-| `STATE_VERSION` | The current shape version: `2`. `createState()` stamps it. |
+| `STATE_VERSION` | The current shape version: `3`. `createState()` stamps it. |
 | `migrate(state)` | Upgrades `state` to `STATE_VERSION`. **Never throws.** |
 | `MIGRATIONS` | The registry of step functions, keyed by the version they upgrade **from**: `MIGRATIONS[n](state) → state at n + 1`. |
 
@@ -55,6 +55,14 @@ When a change to the state shape needs one:
 5. Add a `CHANGELOG.md` entry, and check that `examples/04-…` still passes.
 
 Add a migration whenever older saved states would otherwise **break**. A new config key read with a fallback does not need one. A new required field does.
+
+## Version history
+
+| From → to | What changed | What the step does |
+| --- | --- | --- |
+| 0 → 1 | `config.drag`, the "store only `draggable: false`" convention, `urgent` | Backfills the drag defaults and `urgent`, normalizes `draggable`. |
+| 1 → 2 | Multiple outputs | Backfills `outputs`, `outputOrder`, `focusedOutput` and each workspace's `output`. |
+| 2 → 3 | Window rules got stable ids (`rule/*` commands, rule handles) and the state a `ruleSeq` counter | Gives every rule without an `id` `rule-<position>` (ids already there are kept), and continues `ruleSeq` after the last generated one so a later `rule/add` cannot collide. Windows need nothing: `policy` only appears once a continuous rule governs one, and `enabled`, `priority` and `lifetime` are optional with defaults. |
 
 ## Known gap: `config.snap`, `config.urgency` and `config.direction` on older states
 

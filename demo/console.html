@@ -146,7 +146,7 @@
         </div>
         <div class="panel">
           <header>Serialize / restore</header>
-          <div class="timeline" style="grid-template-rows: auto auto auto">
+          <div class="timeline" style="grid-template-rows: repeat(7, auto)">
             <div class="acts">
               <button class="btn small" id="serialize">wm.serialize()</button>
               <button class="btn small" id="load">wm.load(json)</button>
@@ -155,7 +155,20 @@
               <button class="btn small ghost" id="load-future" title="Try loading a state stamped with a newer STATE_VERSION">Load future version</button>
               <button class="btn small ghost" id="load-v0" title="Try loading an unversioned (pre-migration) state">Load v0 (unversioned)</button>
             </div>
+            <div class="acts">
+              <button class="btn small" id="snapshot" title="wm.snapshot(): the portable state as plain data">wm.snapshot()</button>
+              <button class="btn small" id="restore-state" title="wm.restoreState(json): load with a result">wm.restoreState(json)</button>
+              <button class="btn small" id="reset-keep" title="wm.reset(): back to wm.origin, one undo step">wm.reset()</button>
+              <button class="btn small ghost" id="reset-clear" title="wm.reset({ history: 'clear' }): forget undo and log too">reset, clear history</button>
+              <button class="btn small ghost" id="clone" title="wm.clone(): an independent manager; no renderer, subscriptions or history">wm.clone()</button>
+            </div>
             <textarea id="serialized" spellcheck="false" aria-label="Serialized state"></textarea>
+            <div class="acts">
+              <label class="inline">observe window <select id="watch-id" aria-label="Window to observe"></select></label>
+              <button class="btn small" id="watch">observeWindow</button>
+              <button class="btn small ghost" id="unwatch">dispose</button>
+            </div>
+            <div class="note" id="watch-note" role="status">Observing nothing: only the chosen window's record changes are reported (not focus, not other windows).</div>
             <div class="note" id="pure-history"></div>
           </div>
         </div>
@@ -282,6 +295,8 @@
         "window/drop": ["id", "target", "zone"], "window/swap-next": ["idOpt"], "window/swap-previous": ["idOpt"],
         "window/move-before": ["id", "targetOpt"], "window/move-after": ["id", "targetOpt"], "window/set-draggable": ["id", "draggable"], "window/detach": ["id", "xy"],
         "rules/set": ["rules"],
+        "rule/add": ["ruleJson"], "rule/replace": ["ruleId", "ruleJson"], "rule/remove": ["ruleId"], "rule/enable": ["ruleId"],
+        "rule/disable": ["ruleId"], "rule/toggle": ["ruleId"], "rule/move": ["ruleId", "indexField"],
         "window/set-urgent": ["id"], "focus/urgent": [], "window/set-sticky": ["id"], "window/toggle-sticky": ["id"],
         "window/toggle-maximize": ["id"], "window/toggle-fullscreen": ["id"],
         "window/to-scratchpad": ["id"], "scratchpad/toggle": ["idOpt"], "window/from-scratchpad": ["id"],
@@ -338,6 +353,9 @@
           resizeSplit: () =>
             field("path/index/delta|weights", h("input", { type: "text", name: "resizeSplit", value: '{"path": "", "delta": 0.05}' })),
           config: () => field("patch", h("input", { type: "text", name: "config", value: '{"focusRaises": false, "gap": 10}' })),
+          ruleId: () => field("id", select("id", state.config.rules.map((rule) => rule.id), state.config.rules[0]?.id)),
+          ruleJson: () =>
+            field("rule", h("input", { type: "text", name: "rule", value: '{"match": {"app": "term"}, "lifetime": "continuous", "set": {"draggable": false}}' })),
           rules: () =>
             field("rules", h("input", { type: "text", name: "rules", value: JSON.stringify(state.config.rules?.length ? state.config.rules : [{ match: { idPrefix: "term-" }, set: { layer: "top" } }]) })),
         };
@@ -355,7 +373,7 @@
             continue;
           }
           if (el.type === "number") value = Number(value);
-          if (name === "constraints" || name === "rules" || name === "workspaces") value = JSON.parse(value);
+          if (name === "constraints" || name === "rules" || name === "rule" || name === "workspaces") value = JSON.parse(value);
           if (name === "resizeSplit") {
             Object.assign(command, JSON.parse(value));
             continue;
@@ -499,6 +517,9 @@
         ])],
         ["invalid-config", { type: "config/set", drag: { tiled: "sometimes" } }],
         ["invalid-rules", { type: "rules/set", rules: [{ match: { role: "nope" } }] }],
+        ["invalid-rule", { type: "rule/add", rule: { lifetime: "continuous", set: { mode: "floating" } } }],
+        ["unknown-rule", { type: "rule/remove", id: "no-such-rule" }],
+        ["duplicate-rule-id", { type: "rules/set", rules: [{ id: "twin" }, { id: "twin" }] }],
         ["unknown-command", { type: "window/teleport", id: "x" }],
         ["invalid-command", { kind: "no type field" }],
       ];
@@ -560,6 +581,45 @@
       };
 
       $("#serialize").onclick = () => ($("#serialized").value = wm.serialize());
+      const say = (ok, text) => {
+        $("#verdict").className = `note verdict ${ok ? "ok" : "bad"}`;
+        $("#verdict").textContent = text;
+      };
+      $("#snapshot").onclick = () => {
+        $("#serialized").value = JSON.stringify(wm.snapshot(), null, 2);
+        say(true, "snapshot(): plain data, equal to JSON.parse(serialize()); no renderer, subscription or surface in it.");
+      };
+      $("#restore-state").onclick = () => {
+        const out = wm.restoreState($("#serialized").value);
+        say(out.ok, out.ok ? `restoreState(): ${out.outcome}; wm.origin is now the restored state.` : `restoreState() rejected: ${out.reason} (${out.category}); state unchanged.`);
+      };
+      $("#reset-keep").onclick = () => {
+        const out = wm.reset();
+        say(true, `reset(): ${out.outcome}${out.outcome === "applied" ? "; one undo step, the log restarts" : ""}.`);
+      };
+      $("#reset-clear").onclick = () => {
+        const out = wm.reset({ history: "clear" });
+        say(true, `reset({ history: "clear" }): ${out.outcome}; canUndo ${wm.canUndo}, log ${wm.log.length}.`);
+      };
+      $("#clone").onclick = () => {
+        const copy = wm.clone();
+        copy.create({ id: "only-in-the-clone" });
+        say(!("only-in-the-clone" in wm.getState().windows), `clone(): the copy has ${Object.keys(copy.getState().windows).length} windows, this manager ${Object.keys(wm.getState().windows).length}; nothing live was copied (log ${copy.log.length}).`);
+        copy.dispose();
+      };
+      let watching = null;
+      $("#watch").onclick = () => {
+        watching?.dispose();
+        const id = $("#watch-id").value;
+        watching = wm.observeWindow(id, (change) => {
+          $("#watch-note").textContent = `observeWindow("${id}"): ${change.kind}${change.exists ? ` (x ${change.window.placement.x}, title "${change.window.title}")` : " (no such window)"}`;
+        }, { initial: true });
+      };
+      $("#unwatch").onclick = () => {
+        watching?.dispose();
+        $("#watch-note").textContent = `Disposed (closed ${watching?.closed ?? false}); further changes are not reported.`;
+        watching = null;
+      };
       $("#load").onclick = () => {
         try {
           wm.load($("#serialized").value);
@@ -640,6 +700,12 @@
             ["focus.history", s.focus.history.join(" → ") || "—"],
           ].flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]),
         );
+        const watchSelect = $("#watch-id");
+        if (watchSelect.options.length !== ids().length || [...watchSelect.options].some((o, i) => o.value !== ids()[i])) {
+          const current = watchSelect.value;
+          watchSelect.replaceChildren(...ids().map((id) => h("option", { value: id }, id)));
+          if (ids().includes(current)) watchSelect.value = current;
+        }
         $("#undo").disabled = !wm.canUndo;
         $("#redo").disabled = !wm.canRedo;
         $("#history-note").textContent = `canUndo ${wm.canUndo} · canRedo ${wm.canRedo} · wm.log has ${wm.log.length} commands since ${wm.origin === initial ? "the initial state" : "the last load()"}.`;

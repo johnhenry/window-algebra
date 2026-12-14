@@ -7,6 +7,10 @@
 import { createState } from "./state/create.mjs";
 import { update } from "./state/update.mjs";
 import { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
+import { makeDisposable } from "./lifecycle.mjs";
+import { same, snapshot } from "./state/diff.mjs";
+import { findRule, ruleView } from "./state/rules.mjs";
+import { rulesFor } from "./state/policy.mjs";
 import { createHistory, record, undo as undoHistory, redo as redoHistory, canUndo, canRedo } from "./state/history.mjs";
 import { compile } from "./css/compile.mjs";
 import { immediateScheduler } from "./browser/scheduler.mjs";
@@ -14,12 +18,38 @@ import { DROPS, dropHandlers } from "./state/drops.mjs";
 import { migrate } from "./state/migrate.mjs";
 import { placementOf, windowGeometry } from "./geometry/space.mjs";
 import { createRefCache } from "./ref-cache.mjs";
-import { reject } from "./state/outcome.mjs";
+import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
 const REF_OWNERS = new WeakMap();
+/** The same for rule handles (`wm.rule(id)`). */
+const RULE_OWNERS = new WeakMap();
+
+const OBSERVE_OPTIONS = ["initial", "schedule"];
+const WATCH_OPTIONS = ["initial", "schedule", "onError", "equals"];
+const shallowEqual = (a, b) => {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
+};
+const EQUALITY = { is: Object.is, shallow: shallowEqual, deep: same };
+const equalityOf = (equals, fallback) => {
+  if (equals === undefined) return fallback;
+  if (typeof equals === "function") return equals;
+  if (Object.hasOwn(EQUALITY, equals)) return EQUALITY[equals];
+  throw new TypeError(`equals must be a function or one of ${Object.keys(EQUALITY).join(", ")}.`);
+};
+const checkOptions_ = (what, options, allowed) => {
+  if (options === undefined) return {};
+  if (options === null || typeof options !== "object" || Array.isArray(options)) throw new TypeError(`${what}: options must be an object.`);
+  for (const key of Object.keys(options)) if (!allowed.includes(key)) throw new TypeError(`${what}: unknown option "${key}".`);
+  if (options.schedule !== undefined && typeof options.schedule !== "function") throw new TypeError(`${what}: schedule must be a function.`);
+  if (options.onError !== undefined && typeof options.onError !== "function") throw new TypeError(`${what}: onError must be a function.`);
+  return options;
+};
 
 const MIGRATION = "see docs/migration/0.2.0.md";
 const META_KEYS = ["gesture", "immediate", "history"];
@@ -151,7 +181,10 @@ export const createWindowManager = ({
   const skipsHistory = (command) =>
     historyOn && command?.history !== true && (command?.history === false || isIgnoredType(command));
   let history = createHistory(initial, { limit: historyLimit });
-  const listeners = new Set();
+  // Every live observation (a `subscribe`, an `observe*`): `{ notify(events, command), close() }`.
+  const subs = new Set();
+  let disposed = false;
+  const owned = [];
   // One renderer per output, for driving several stages at once. `renderer`
   // (single-output) is kept alongside it, always addressing the focused
   // output's own tree, regardless of `renderers`.
@@ -193,6 +226,39 @@ export const createWindowManager = ({
     return ref;
   });
   const refFor = (id) => refCache.get(id);
+  // Rule handles: one frozen object per rule id, owned by this manager. Like a window reference a handle is an
+  // identity (the id): it stays valid across edits, undo/redo and `load`, goes stale when the rule is removed
+  // (its operations are then rejected `unknown-rule`) and names the rule again if a rule is added with that id.
+  const ruleCache = createRefCache((id) => {
+    const handle = Object.freeze({
+      id,
+      get exists() {
+        return findRule(getState(), id) !== -1;
+      },
+      get rule() {
+        const index = findRule(getState(), id);
+        return index === -1 ? undefined : ruleView(getState().config.rules[index], index);
+      },
+      enable: () => api.enableRule(handle),
+      disable: () => api.disableRule(handle),
+      toggle: () => api.toggleRule(handle),
+      remove: () => api.removeRule(handle),
+      replace: (rule) => api.replaceRule(handle, rule),
+      move: (index) => api.moveRule(handle, index),
+      toJSON: () => id,
+      toString: () => id,
+    });
+    RULE_OWNERS.set(handle, token);
+    return handle;
+  });
+  const makeRuleHandle = (target) => {
+    if (target !== null && typeof target === "object" && RULE_OWNERS.has(target)) {
+      if (RULE_OWNERS.get(target) !== token) throw new TypeError("That rule handle belongs to another manager.");
+      return target;
+    }
+    if (typeof target !== "string" || target === "") throw new TypeError("wm.rule(id) takes a non-empty rule id (or one of this manager's handles).");
+    return ruleCache.get(target);
+  };
   // `wm.refs` is one frozen array per state, so it is `===` to itself until the state changes.
   let refsState;
   let refsList;
@@ -248,11 +314,13 @@ export const createWindowManager = ({
   let committed = 0;
   const scheduleCommit = (seq, commit) =>
     schedule(() => {
+      if (disposed) return;
       committed = Math.max(committed, seq);
       commit();
     });
 
   const render = (command) => {
+    if (disposed) return;
     const opts = { immediate: isImmediate(command) };
     const seq = (requested += 1);
     if (renderer) scheduleCommit(seq, () => renderer.commit(present().render, opts));
@@ -262,8 +330,143 @@ export const createWindowManager = ({
   };
 
   const notify = (events, command) => {
-    for (const listener of listeners) listener(getState(), events, command);
+    if (disposed) return;
+    // A copy: an observation added by a listener starts with the next notification; one removed (or disposed)
+    // before its turn is skipped.
+    for (const sub of [...subs]) if (subs.has(sub)) sub.notify(events, command);
   };
+
+  /**
+   * One observation. `read(state)` is what it watches; it delivers when that differs (by `equals`) from what it
+   * last delivered, or on every notification when `always` (the full-state listener). `shape` calls the listener.
+   * Without `options.schedule` delivery is synchronous, inside the notification, and always reads the CURRENT
+   * state, so a reentrant update never delivers a stale or duplicate value. With it, notifications coalesce:
+   * the listener gets the last value, once per scheduled task, and nothing when the selection came back to what it
+   * last delivered. `flush()` delivers a pending one now, `cancel()` drops it; disposal drops it too.
+   */
+  const observation = ({ read, equals = Object.is, always = false, shape, options = {} }) => {
+    guard("observe");
+    const { initial = false, schedule: later, onError } = options;
+    const report = (error) => (onError ? onError(error) : queueMicrotask(() => { throw error; }));
+    let last;
+    try {
+      last = read(getState());
+    } catch (error) {
+      // With `initial` the first delivery reads (and reports) it again; otherwise say so now.
+      if (!disposed && !initial) report(error);
+    }
+    let pending = null;
+    let closed = disposed;
+    const run = (events, command, isInitial) => {
+      const state = getState();
+      let next;
+      try {
+        next = read(state);
+      } catch (error) {
+        report(error);
+        return;
+      }
+      if (!always && !isInitial && equals(last, next)) return;
+      const previous = last;
+      last = next;
+      shape(next, previous, { state, events, command, initial: isInitial });
+    };
+    const deliverPending = () => {
+      if (closed || !pending) return;
+      const { events, command } = pending;
+      pending = null;
+      run(events, command, false);
+    };
+    const entry = {
+      notify(events, command) {
+        if (closed) return;
+        if (!later) return run(events, command, false);
+        if (pending) {
+          pending.events.push(...events);
+          pending.command = command;
+        } else {
+          if (!always) {
+            try {
+              if (equals(last, read(getState()))) return;
+            } catch {
+              // a throwing selector is reported when the task runs
+            }
+          }
+          pending = { events: [...events], command };
+        }
+        later(deliverPending);
+      },
+      close() {
+        closed = true;
+        pending = null;
+      },
+    };
+    const observed = {
+      /** Deliver a pending coalesced notification now. */
+      flush: deliverPending,
+      /** Drop a pending coalesced notification (the observation stays open). */
+      cancel: () => {
+        pending = null;
+      },
+      get pending() {
+        return pending !== null;
+      },
+    };
+    makeDisposable(observed, () => {
+      entry.close();
+      subs.delete(entry);
+    });
+    if (closed) {
+      observed.dispose();
+      return observed;
+    }
+    subs.add(entry);
+    if (initial) run([], null, true);
+    return observed;
+  };
+
+  const observeAll = (listener, options) => {
+    if (typeof listener !== "function") throw new TypeError("wm.observe(listener): the listener must be a function.");
+    const opts = checkOptions_("wm.observe", options, OBSERVE_OPTIONS);
+    return observation({ read: (state) => state, always: true, options: opts, shape: (state, _previous, info) => listener(state, info.events, info.command) });
+  };
+
+  const watchTarget = (what, target) => {
+    const t = target !== null && typeof target === "object" && REF_OWNERS.has(target) ? (REF_OWNERS.get(target) === token ? { id: target.id } : { foreign: true }) : { id: target };
+    if (t.foreign) throw new TypeError(`${what}: that window reference belongs to another manager.`);
+    if (typeof t.id !== "string" || t.id === "") throw new TypeError(`${what}(target, listener): target is a non-empty window id or one of this manager's refs.`);
+    return t.id;
+  };
+
+  const observeWindowOf = (target, listener, options) => {
+    const id = watchTarget("wm.observeWindow", target);
+    if (typeof listener !== "function") throw new TypeError("wm.observeWindow(target, listener): the listener must be a function.");
+    const opts = checkOptions_("wm.observeWindow", options, WATCH_OPTIONS);
+    return observation({
+      read: (state) => (Object.hasOwn(state.windows, id) ? state.windows[id] : undefined),
+      equals: equalityOf(opts.equals, same),
+      options: opts,
+      shape: (next, previous, info) => {
+        const kind = info.initial ? "initial" : previous === undefined ? "added" : next === undefined ? "removed" : "changed";
+        listener({ id, exists: next !== undefined, window: next, previous: info.initial ? undefined : previous, kind }, info);
+      },
+    });
+  };
+
+  const observeSelectorOf = (selector, listener, options) => {
+    if (typeof selector !== "function") throw new TypeError("wm.observeSelector(selector, listener): the selector must be a function.");
+    if (typeof listener !== "function") throw new TypeError("wm.observeSelector(selector, listener): the listener must be a function.");
+    const opts = checkOptions_("wm.observeSelector", options, WATCH_OPTIONS);
+    return observation({
+      read: selector,
+      equals: equalityOf(opts.equals, Object.is),
+      options: opts,
+      shape: (next, previous, info) => listener(next, info.initial ? undefined : previous, info),
+    });
+  };
+
+  /** A subscription's unsubscribe function: idempotent. */
+  const detacher = (observed) => () => observed.dispose();
 
   /**
    * `update` is pure and cannot see the interpreter registry, so the manager
@@ -288,10 +491,12 @@ export const createWindowManager = ({
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
     let command = input;
     let foreign = false;
-    // Replace one reference with its id (copying the command on first write).
-    const plain = (value, write) => {
-      if (value === null || typeof value !== "object" || !REF_OWNERS.has(value)) return;
-      if (REF_OWNERS.get(value) !== token) foreign = true;
+    // Replace one reference with its id (copying the command on first write). A `rule/*` command takes rule
+    // handles; every other command takes window references.
+    const owners = typeof input.type === "string" && input.type.startsWith("rule/") ? RULE_OWNERS : REF_OWNERS;
+    const plain = (value, write, from = owners) => {
+      if (value === null || typeof value !== "object" || !from.has(value)) return;
+      if (from.get(value) !== token) foreign = true;
       write(value.id);
     };
     for (const key of ["id", "target", "parent"]) {
@@ -303,7 +508,7 @@ export const createWindowManager = ({
     plain(input.anchor?.to, (id) => {
       if (command === input) command = { ...input };
       command.anchor = { ...command.anchor, to: id };
-    });
+    }, REF_OWNERS);
     if (foreign) foreignCommands.add(command);
     return { command, foreign };
   };
@@ -347,6 +552,7 @@ export const createWindowManager = ({
 
   const dispatch = (input, options) => {
     guard("dispatch");
+    if (disposed) return reject(getState(), input, "disposed", options);
     const { command, out } = evaluate(input, getState(), options);
     const prior = getState();
     if (out.state !== getState()) {
@@ -435,18 +641,30 @@ export const createWindowManager = ({
         return t.foreign ? undefined : placementOf(stage.state, t.id);
       },
       ref: makeRef,
+      get rules() {
+        open();
+        return stage.state.config.rules.map(ruleView);
+      },
+      rulesFor(target) {
+        open();
+        const t = resolveTarget(target);
+        return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: "conflict" } : rulesFor(stage.state, t.id);
+      },
       get refs() {
         open();
         return Object.freeze(Object.keys(stage.state.windows).map(refFor));
       },
     };
-    for (const name of ["undo", "redo", "load", "transaction", "batch", "subscribe"]) staged[name] = unavailable(`wm.${name}`);
+    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "subscribe", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
+      staged[name] = unavailable(`wm.${name}`);
+    }
     return Object.freeze(staged);
   };
 
   /** Run `fn` on a staged manager; `commit` keeps a successful result as one history step, one render and one notification. */
   const runStaged = (fn, { commit, options: given }) => {
     guard(commit ? "transaction" : "simulate");
+    if (commit && disposed) return { ...reject(getState(), { type: "transaction" }, "disposed"), steps: [] };
     if (commit) gestureBarrier = true;
     if (typeof fn !== "function" || ["AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"].includes(fn.constructor?.name)) throw new TypeError("Use a synchronous callback.");
     const options = checkOptions(given, commit);
@@ -579,6 +797,7 @@ export const createWindowManager = ({
 
   const travel = (fn, direction, where) => {
     const before = getState();
+    if (disposed) return before;
     const steps = stepsTo(direction, where);
     let moved = 0;
     while (moved < steps && stepOnce(fn, direction)) moved += 1;
@@ -654,8 +873,22 @@ export const createWindowManager = ({
       resizeSplit: (path, change = {}, options = {}) => dispatch({ ...options, ...change, type: "layout/resize-split", path }),
       /** xmonad `ToggleLayouts`: flip between two stored layouts (`a`/`b` optional after the first call). */
       toggleLayout: (a, b, workspace) => dispatch({ type: "layout/toggle", a, b, workspace }),
-      /** Replace `config.rules` wholesale. */
+      /** Replace `config.rules` wholesale (rules given with an `id` keep it; the others get new ids). */
       setRules: (rules) => dispatch({ type: "rules/set", rules }),
+      /** Add one rule: `addRule(rule, { index? })`. On success the result also has `id` and the rule's `handle`. */
+      addRule: (rule, options = {}) => {
+        const out = dispatch({ type: "rule/add", rule, ...(options?.index === undefined ? {} : { index: options.index }) });
+        const added = out.ok ? out.events.find((event) => event.type === "rule/added") : undefined;
+        return added ? { ...out, id: added.id, handle: ruleCache.get(added.id) } : out;
+      },
+      /** Replace a rule's definition, keeping its id and place. */
+      replaceRule: (target, rule) => dispatch({ type: "rule/replace", id: target, rule }),
+      removeRule: (target) => dispatch({ type: "rule/remove", id: target }),
+      enableRule: (target) => dispatch({ type: "rule/enable", id: target }),
+      disableRule: (target) => dispatch({ type: "rule/disable", id: target }),
+      toggleRule: (target) => dispatch({ type: "rule/toggle", id: target }),
+      /** Move a rule so it sits at `index` in the list. */
+      moveRule: (target, index) => dispatch({ type: "rule/move", id: target, index }),
     };
   };
 
@@ -672,10 +905,22 @@ export const createWindowManager = ({
     drops: dropRegistry,
     /** Command handlers passed to `update` (the `extensions` option plus custom drops), for pure dry runs. */
     extensions,
+    /**
+     * `listener(state, events, command)` after every dispatch, undo, redo and load. Returns an idempotent unsubscribe
+     * function; use `observe` for a disposable one.
+     */
     subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+      if (typeof listener !== "function") throw new TypeError("wm.subscribe(listener): the listener must be a function.");
+      return detacher(observeAll(listener));
     },
+    /** `subscribe`, as a disposable: `{ dispose(), [Symbol.dispose](), closed, flush(), cancel() }`. Takes `{ initial?, schedule? }`. */
+    observe: observeAll,
+    /** One window by id or reference: `listener({ id, exists, window, previous, kind }, info)` when its record changes. */
+    observeWindow: observeWindowOf,
+    subscribeWindow: (target, listener, options) => detacher(observeWindowOf(target, listener, options)),
+    /** A typed selection of state: `listener(value, previous, info)` when `selector(state)` changes (by `equals`). */
+    observeSelector: observeSelectorOf,
+    subscribeSelector: (selector, listener, options) => detacher(observeSelectorOf(selector, listener, options)),
     /** Derived presentation tree and compiled render tree for the current state. */
     present,
     render: (command) => (guard("render"), render(command)),
@@ -686,6 +931,7 @@ export const createWindowManager = ({
      */
     setRenderer(outputId, outputRenderer) {
       guard("setRenderer");
+      if (disposed) return;
       if (outputRenderer) rendererMap.set(outputId, outputRenderer);
       else rendererMap.delete(outputId);
       render();
@@ -754,6 +1000,56 @@ export const createWindowManager = ({
       return canRedo(history);
     },
 
+    /** Every rule as a view `{ id, index, enabled, priority, lifetime, match, set }`, in list order. */
+    get rules() {
+      return getState().config.rules.map(ruleView);
+    },
+    /** The handle for a rule id (the same object every time); see `addRule`. */
+    rule: makeRuleHandle,
+    /** Which rules touch a window: `{ ok, id, matching, effective, governed }`, or why not. */
+    rulesFor(target) {
+      const t = resolveTarget(target);
+      return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: "conflict" } : rulesFor(getState(), t.id);
+    },
+
+    /**
+     * Hand a resource over to the manager: released by `dispose()`, last in first out (or right away if the manager
+     * is already disposed). A function is called; otherwise `dispose()`, `[Symbol.dispose]()`, `detach()` or
+     * `destroy()`, whichever the resource has. Returns the resource.
+     */
+    own(resource) {
+      guard("own");
+      const release =
+        typeof resource === "function"
+          ? resource
+          : resource?.[Symbol.dispose]?.bind(resource) ?? resource?.dispose?.bind(resource) ?? resource?.detach?.bind(resource) ?? resource?.destroy?.bind(resource);
+      if (typeof release !== "function") throw new TypeError("wm.own(resource): a function, or an object with dispose(), detach() or destroy().");
+      if (disposed) release();
+      else owned.push(release);
+      return resource;
+    },
+
+    /**
+     * The portable state as plain data: what `serialize()` holds, parsed. Never the mounted side (renderers,
+     * surfaces, subscriptions, input), which does not travel. A function layout spec does not survive.
+     */
+    snapshot() {
+      guard("snapshot");
+      return snapshot(getState());
+    },
+
+    /**
+     * A new, independent manager over the current state. It shares the immutable state (so a function layout spec
+     * and every record survive) and the construction options that are configuration (`layouts`, `modifiers`,
+     * `extensions`, `drops`, `history`, `catalog`), and nothing live: no renderer, scheduler, `onEffect`,
+     * `onRejected`, subscription, log or undo history. Its `origin` is the state it was cloned at. `overrides` takes
+     * any `createWindowManager` option (a fresh `renderer` or `schedule`, say).
+     */
+    clone(overrides = {}) {
+      guard("clone");
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, drops, history: historyOption, catalog, state: getState(), ...overrides });
+    },
+
     /** Serialize the logical state (the WM topology is just data). */
     serialize: () => JSON.stringify(getState()),
     /**
@@ -765,30 +1061,118 @@ export const createWindowManager = ({
      */
     load(state) {
       guard("load");
-      let parsed;
-      try {
-        parsed = typeof state === "string" ? JSON.parse(state) : state;
-      } catch {
-        notify([{ type: "state/load-rejected", reason: "invalid-json" }], null);
+      if (disposed) return null;
+      const parsed = parseIncoming(state);
+      if (!parsed.ok) {
+        notify([parsed.event], null);
         return null;
       }
-      const migrated = migrate(parsed);
-      if (!migrated.ok) {
-        notify([{ type: "state/load-rejected", reason: migrated.reason, version: migrated.version }], null);
-        return null;
+      install(parsed.state, "state/loaded");
+      return parsed.state;
+    },
+
+    /**
+     * `load` with the standard result: `{ ok, outcome: "applied", state, events, effects }`, or a rejection (`reason`
+     * `invalid-json`, `invalid-state`, `future-version` or `no-migration-path`; `category`) that leaves the manager
+     * untouched (a `state/load-rejected` event is still notified, as `load` does). It starts a new `origin`.
+     */
+    restoreState(state) {
+      guard("restoreState");
+      if (disposed) return reject(getState(), { type: "state/restore" }, "disposed");
+      const parsed = parseIncoming(state);
+      if (!parsed.ok) {
+        notify([parsed.event], null);
+        return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason) };
       }
-      const next = migrated.state;
+      const events = install(parsed.state, "state/loaded");
+      return { ok: true, outcome: "applied", state: parsed.state, events, effects: [], edits: [] };
+    },
+
+    /**
+     * Go back to the baseline: `origin`, which is the state the manager was created with, or the last one
+     * `load`/`restoreState` installed. By default (`history: "keep"`) that is one undo step, so it can be taken back; with
+     * `history: "clear"` the undo history, the redo stack and the log are forgotten too and the baseline becomes the
+     * only state there is. Different from emptying the desktop: closing every window leaves config, workspaces and
+     * outputs as they are, and a reset puts all of them back. Already at the baseline (and nothing to forget) is `unchanged`.
+     */
+    reset(options = {}) {
+      guard("reset");
+      if (disposed) return reject(getState(), { type: "state/reset" }, "disposed");
+      if (options === null || typeof options !== "object") throw new TypeError("wm.reset(options): options is an object.");
+      const mode = options.history ?? "keep";
+      if (mode !== "keep" && mode !== "clear") throw new TypeError('wm.reset({ history }): "keep" or "clear".');
+      const baseline = api.origin;
       const before = getState();
-      history = historyOn ? record(history, next) : { ...history, present: next };
-      entries.push({ load: next });
-      undone = [];
-      transient = 0;
-      redoBase = undefined;
+      const moved = before !== baseline && !same(before, baseline);
+      const forgets = mode === "clear" && (history.past.length > 0 || history.future.length > 0 || entries.length > 1 || undone.length > 0 || (entries.length === 1 && entries[0].load === undefined));
+      if (!moved && !forgets) return { ok: true, outcome: "unchanged", state: before, events: [], effects: [], edits: [] };
+      if (mode === "clear") {
+        history = createHistory(baseline, { limit: historyLimit });
+        entries = [{ load: baseline }];
+        undone = [];
+        transient = 0;
+        redoBase = undefined;
+      } else {
+        history = historyOn ? record(history, baseline) : { ...history, present: baseline };
+        entries.push({ load: baseline });
+        undone = [];
+        transient = 0;
+        redoBase = undefined;
+      }
+      const events = [{ type: "state/reset", history: mode }, ...focusChange(before, baseline)];
       render();
-      notify([{ type: "state/loaded" }, ...focusChange(before, next)], null);
-      return next;
+      notify(events, null);
+      return { ok: true, outcome: "applied", state: baseline, events, effects: [], edits: [] };
     },
   };
+
+  /** A state, or JSON for one, migrated; or the `state/load-rejected` event saying why not. */
+  const parseIncoming = (state) => {
+    let parsed;
+    try {
+      parsed = typeof state === "string" ? JSON.parse(state) : state;
+    } catch {
+      return { ok: false, event: { type: "state/load-rejected", reason: "invalid-json" } };
+    }
+    const migrated = migrate(parsed);
+    return migrated.ok ? { ok: true, state: migrated.state } : { ok: false, event: { type: "state/load-rejected", reason: migrated.reason, version: migrated.version } };
+  };
+
+  /** Make `next` the present as a new baseline (a history step when history is on), render, notify. */
+  const install = (next, type) => {
+    const before = getState();
+    history = historyOn ? record(history, next) : { ...history, present: next };
+    entries.push({ load: next });
+    undone = [];
+    transient = 0;
+    redoBase = undefined;
+    const events = [{ type }, ...focusChange(before, next)];
+    render();
+    notify(events, null);
+    return events;
+  };
+
+  // `dispose()` / `[Symbol.dispose]()`: stop for good. Idempotent. Pending commits are dropped (the scheduler's own
+  // `cancel()` is called when it has one), every observation is closed, owned resources are released last in first
+  // out, and commands, loads and undo do nothing from then on (dispatch is rejected `disposed`). Reads and `simulate`
+  // keep working. The renderers given to it are the caller's: they are detached, not destroyed.
+  makeDisposable(api, () => {
+    disposed = true;
+    schedule.cancel?.();
+    for (const sub of subs) sub.close();
+    subs.clear();
+    rendererMap.clear();
+    const failures = [];
+    for (const release of owned.splice(0).reverse()) {
+      try {
+        release();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Several owned resources failed to dispose.");
+  });
 
   return api;
 };

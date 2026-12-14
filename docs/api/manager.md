@@ -14,10 +14,14 @@
 - [Transactions and simulation](#transactions-and-simulation)
 - [Geometry edits: `move`, `resize`, `edit`](#geometry-edits-move-resize-edit)
 - [Window references](#window-references)
+- [Rules: individual handles](#rules-individual-handles)
+- [Subscribe, observe and dispose](#subscribe-observe-and-dispose)
+- [Observing one window or a selection](#observing-one-window-or-a-selection)
 - [Resolved geometry: `placement` and `rect`](#resolved-geometry-placement-and-rect)
 - [History, log and replay](#history-log-and-replay)
 - [Gestures](#gestures)
 - [Serialize and load](#serialize-and-load)
+- [Snapshot, restore, clone and reset](#snapshot-restore-clone-and-reset)
 - [Rejections the manager adds](#rejections-the-manager-adds)
 
 ## Options
@@ -48,7 +52,7 @@ When `drops` is given, the drag-and-drop command handlers (`window/drop`, `swap-
 | `dispatch(command)` | Runs the command through `simulate` (so manager-level rejections apply), commits the new state if it changed, records history and the log, runs effects (`render` → the renderers; anything else → `onEffect`), notifies subscribers, and returns the [result](#results-ok-outcome-edits-change). An `unchanged` result makes no undo step, log entry or notification. `dispatch(command, { context: true })` adds `change`. |
 | `simulate(command, state = getState(), options?)` | A dry run: the same result `dispatch` would return, with no history, render, log or notification. The drag preview uses it so custom extensions and drops apply. |
 | `simulate(fn, options?)`, `transaction(fn, options?)`, `batch(commands, options?)` | Several steps on a staged manager; see [Transactions and simulation](#transactions-and-simulation). |
-| `subscribe(listener)` | `listener(state, events, command)` after every dispatch, and after undo, redo and load (with `command` = `null`). It is called even when a command was rejected (the rejection is in `events`). Returns an unsubscribe function. |
+| `subscribe(listener)` | Returns an unsubscribe function; see [Subscribe, observe and dispose](#subscribe-observe-and-dispose) for `observe`, `observeWindow`, `observeSelector` and `dispose`. `listener(state, events, command)` after every dispatch, and after undo, redo and load (with `command` = `null`). It is called even when a command was rejected (the rejection is in `events`). Returns an unsubscribe function. |
 | `extensions` | The command handlers passed to `update`: your `extensions`, plus the rebuilt drop handlers when `drops` was given. |
 | `drops` | The drop-interpreter registry in effect (`DROPS` plus `drops`). |
 
@@ -232,6 +236,103 @@ wm.dispatch({ type: "window/focus", id: a });    // error
 wm.focus({ id: "a" });                         // error: not a reference
 ```
 
+## Rules: individual handles
+
+`wm.setRules(list)` still replaces the whole list. To change one policy without rebuilding it, every rule has a stable `id` ([Queries › Rules](./queries.md#rules) has the rule fields; [Commands › Rule commands](./commands.md#rule-commands) the commands):
+
+| Member | Description |
+| --- | --- |
+| `rules` | Every rule as a view `{ id, index, enabled, priority, lifetime, match, set }`, in list order. |
+| `rule(idOrHandle)` | The **handle** for a rule id: one frozen object per id, owned by this manager. Throws `TypeError` for an empty id or another manager's handle. |
+| `addRule(rule, { index }?)` | Add a rule. A successful result also has `id` and `handle`. |
+| `replaceRule(target, rule)`, `removeRule(target)`, `enableRule(target)`, `disableRule(target)`, `toggleRule(target)`, `moveRule(target, index)` | `target` is an id or a handle. All return the standard `{ ok, outcome, ... }` result. |
+| `rulesFor(windowTarget)` | `{ ok, id, matching, effective, governed }` (see [Queries › Rules](./queries.md#rules)), or `{ ok: false, outcome: "rejected", reason, category }` for an unknown window or a foreign reference. |
+
+A handle has `id`, `exists`, `rule` (the live view, or `undefined`), `enable()`, `disable()`, `toggle()`, `replace(rule)`, `move(index)` and `remove()`; `String(handle)` and JSON are the id. Like a [window reference](#window-references) it is an **identity, not a record**: it survives edits, undo/redo and `load`; when the rule is removed it goes **stale** (`exists` is `false` and every operation is rejected `unknown-rule`, category `missing`); a rule added later with the same id makes it name that rule again. A handle from another manager is rejected `foreign-reference`; a window reference passed as a rule target is `invalid-id`. Handle operations dispatch on the real manager, so they cannot be called from inside a `transaction()` callback; use the staged manager's own `addRule` and friends there (the staged manager also has `rules` and `rulesFor`, but not `rule()`).
+
+```js
+const { handle } = wm.addRule({ match: { app: "term" }, lifetime: "continuous", set: { draggable: false } });
+handle.disable();            // the terminals are draggable again (unless the user pinned them)
+handle.enable();             // pinned again
+handle.remove().ok;          // true; handle.exists === false
+```
+
+**Recipe: apply or remove a group of policies.** Give the group's rules ids with a common prefix and move them in one transaction, which is one undo step and one notification, and all or nothing:
+
+```js
+const policies = [
+  { id: "focus:pin-terms", lifetime: "continuous", match: { app: "term" }, set: { draggable: false } },
+  { id: "focus:min-editor", lifetime: "continuous", match: { app: "editor" }, set: { constraints: { minWidth: 320 } } },
+];
+wm.transaction((s) => policies.forEach((rule) => s.addRule(rule)), { name: "Enter focus mode" });
+// ...and to leave it: every rule of the group, whatever else was added since
+wm.transaction((s) => { for (const rule of s.rules) if (rule.id.startsWith("focus:")) s.removeRule(rule.id); }, { name: "Leave focus mode" });
+```
+
+A repeated id fails the whole transaction (`duplicate-rule-id`), so a half-applied group is impossible. Fields a user changed while the group was on keep the user's value when it is removed.
+
+## Subscribe, observe and dispose
+
+Every long-lived thing in the library follows one convention: it can be released with `dispose()` (or `using`, through `Symbol.dispose`); releasing is **idempotent** (a second call does nothing; a release that throws still leaves it closed); and it has a `closed` flag.
+
+| Member | Description |
+| --- | --- |
+| `subscribe(listener)` | The original API, unchanged: `listener(state, events, command)` after every dispatch, undo, redo and load. Returns a plain **unsubscribe function** (calling it twice is fine). |
+| `observe(listener, options?)` | The same listener as a **disposable observation**: `{ dispose(), [Symbol.dispose](), closed, flush(), cancel(), pending }`. `options.initial` delivers the current state at once (`events` `[]`, `command` `null`); `options.schedule` coalesces (below). |
+| `dispose()` / `[Symbol.dispose]()` / `closed` | Stop the manager for good (below). |
+| `own(resource)` | Hand a resource to the manager so `dispose()` releases it (below). |
+
+```js
+const off = wm.subscribe((state, events, command) => paint(state));   // callable detacher, as before
+{
+  using sub = wm.observe((state) => paint(state));                    // released at the end of the block
+}
+```
+
+`subscribe(listener)` never gives you a disposable and `observe` never an unsubscribe function: pick by what you want to hold. Neither is overloaded; the targeted forms have their own names (next section). Notification semantics: delivery is synchronous and in subscription order; a listener added during a notification starts with the next one, one removed (or disposed) during it before its turn is skipped; the same function subscribed twice is two subscriptions. Nothing is delivered during `simulate` or inside a `transaction` callback (one notification per committed transaction), and these methods throw `TypeError` if called from inside such a callback.
+
+**Scheduled (coalesced) observation.** `{ schedule }` takes any `(task) => void`, such as `createFrameScheduler()`. The listener then runs once per scheduled task with the **last** state (and every event and the last command since it last ran), not once per command; `flush()` delivers a pending one now, `cancel()` drops it, and `dispose()` drops it too (a disposed observation never gets a pending callback). Default delivery stays synchronous.
+
+**`dispose()`.** After it: pending commits are dropped (the scheduler's `cancel()` is called when it has one, and a queued task is a no-op anyway), every observation is closed, owned resources are released last in, first out, and the manager only reads: `dispatch`, `transaction`, `batch`, `restoreState` and `reset` are rejected `disposed` (category `conflict`), `load` returns `null`, `undo`/`redo` do nothing, `subscribe`/`observe` return closed handles; `getState`, `simulate`, `serialize` and `snapshot` still work. Renderers and bindings you handed it are **yours**: disposing the manager does not destroy them (give them to `own()` if you want that). A throwing owned release does not stop the rest; the first error (or an `AggregateError`) is thrown at the end.
+
+**Owned resources and the bindings.** Every binding is disposable the same way: `attachInput(...)` returns a function that detaches when called (as before) and is also a `Disposer`; `createDomRenderer` has `dispose()` (and `destroy()` as an alias), after which `commit` is ignored; `attachSync`, `attachPopouts`, `createPalette`, `attachDirection` and `attachStage` have `dispose()` with `detach()` as an alias. A stage's `dispose()` also cancels its queued frame and never disposes the manager it was given. `createFrameScheduler()` gained `cancel()` and `flush()`.
+
+```js
+using wm = createWindowManager({ history: true });
+using stage = attachStage(host, { wm });      // disposed first (reverse order), the manager second
+// reconnect with fresh resources: dispose the stage, attach another to the same manager
+stage.dispose();
+const next = attachStage(host, { wm });       // renders the current state at once
+```
+
+## Observing one window or a selection
+
+For an inspector that must not redraw on every manager event:
+
+| Member | Description |
+| --- | --- |
+| `observeWindow(target, listener, options?)` | `target` is an id or a [window reference](#window-references). `listener(change, info)` runs when that window's **record** changes: `change` is `{ id, exists, window, previous, kind }`. |
+| `observeSelector(selector, listener, options?)` | `listener(value, previous, info)` runs when `selector(state)` changes. |
+| `subscribeWindow(...)`, `subscribeSelector(...)` | The same, returning an unsubscribe function. |
+
+`info` is `{ state, events, command, initial }`: the notification that caused the delivery. `options` are `{ initial?, schedule?, equals?, onError? }` (`observe` takes the first two).
+
+- **Initial delivery.** Off by default. With `initial: true` the current value is delivered before the call returns (`kind: "initial"`, `previous` `undefined`, `info.initial` `true`).
+- **Previous and next.** `previous` is the last value *delivered* (the value at subscription for the first delivery), so a listener always sees the true transition even if the manager notified several times in between.
+- **Missing versus unchanged.** A window that does not exist is `exists: false`, `window: undefined`. A window that did not change delivers *nothing*. They are never confused: the `kind` is `"initial"`, `"added"` (the id has a window now), `"removed"` (it has none) or `"changed"`.
+- **Close, ID reuse and undo.** Identity is the id (as for references). Closing delivers `removed`; creating a window with that id later delivers `added`. Inside one transaction, close plus re-create is a `changed` (or nothing, if the record came back equal). Undo, redo and `load` replace the state and deliver whatever that does to the record (`added` for a restored window, `changed`, `removed`).
+- **Equality.** `equals` is `"is"` (`Object.is`, the default for a selector), `"shallow"`, `"deep"` (structural, the default for a window record) or `(a, b) => boolean`. A delivery happens only when the value differs from the last delivered one.
+- **Selector errors.** A throwing selector (or `equals`) never reaches the command that triggered it and never closes the observation. The error goes to `onError(error)`, or is rethrown asynchronously (`queueMicrotask`) without it; the value counts as unchanged, and the next read that works is delivered normally.
+- **Unrelated changes.** Focus changes, other windows' edits and config changes deliver nothing to a window observation. The record does not hold focus; to watch focus, select it: `observeSelector((s) => s.focus.window, ...)`.
+- **Atomic batches.** A `transaction`/`batch` notifies once, so a targeted observation gets one delivery with `previous` from before the whole step. A rolled-back one notifies nobody targeted (the rejection is a full-listener matter).
+- **Reentrant updates.** A listener may dispatch. Delivery is depth-first and always reads the *current* state, so a later listener never sees a stale value or one it already got.
+- **Scheduling.** With `schedule`, a burst of edits is one delivery with the last value; a burst that returns to the last delivered value delivers nothing; an unchanged selection schedules no work at all; an edit made by a scheduled listener is delivered by a later task, never recursively. `flush()`, `cancel()` and `dispose()` work as above.
+
+```js
+using inspector = wm.observeWindow(wm.ref("editor"), ({ exists, window }) => show(exists ? window : null), { initial: true });
+wm.observeSelector((s) => s.windows.editor?.title ?? null, setTitle, { schedule: frame });
+```
+
 ## Resolved geometry: `placement` and `rect`
 
 `wm.placement(id)` is the window's **requested** placement (its `x`/`y` may be `"center"` or a CSS length). `wm.rect(id, { stage }?)` is the **resolved** numeric rectangle in stage space, or an explicit statement that there is none:
@@ -328,6 +429,30 @@ A token is only extended while nothing has been undone since. A gesture command 
 | `serialize()` | `JSON.stringify(getState())`. It includes `version`. A function layout spec does not survive. |
 | `load(stateOrJSON)` | Accepts a state object or a JSON string. It parses and [migrates](./versioning.md) it, then installs it as the new present (recorded as an undo step when history is on), starts a new `origin`, renders, notifies `state/loaded`, and returns the loaded state. On failure it notifies `state/load-rejected { reason, version? }` (`invalid-json`, `invalid-state`, `future-version`, `no-migration-path`), leaves the current state untouched and returns `null`. It never throws. |
 
+## Snapshot, restore, clone and reset
+
+Portable state and mounted surfaces are different things. **Portable** is the plain data in the state (windows, workspaces, config, rules, focus); it serializes, migrates and replays. **Mounted** is everything attached to a running page: renderers, surfaces, input adapters, subscriptions, schedulers, pending frames, `onEffect` and `onRejected`. Mounted things never go into a snapshot and are never copied.
+
+| Member | Description |
+| --- | --- |
+| `snapshot()` | The portable state as detached plain data (`JSON.parse(serialize())`). The pure `snapshot(state)` and `diffStates` are unchanged. |
+| `serialize()` / `load(x)` | As before: JSON, and a `null`-on-failure load. |
+| `restoreState(snapshotOrJson)` | `load` with the standard result: `{ ok: true, outcome: "applied", state, events, effects }`, or a rejection (`reason` `invalid-json`/`invalid-state` with category `invalid`; `future-version`/`no-migration-path` with `conflict`) that leaves the manager untouched. (`restore(id)` is still the window command.) |
+| `clone(overrides?)` | A new, independent manager (below). |
+| `reset({ history }?)` | Back to the baseline (below). |
+
+```js
+const saved = wm.snapshot();            // keep it, store it, send it
+wm.restoreState(saved).outcome;         // "applied"
+wm.restoreState("{ nope").reason;       // "invalid-json"
+```
+
+**The baseline.** `wm.origin` is the manager's baseline: the state it was created with, or the last one `load`/`restoreState`/`reset` installed. `log` is what was applied since it, so `replay(wm.origin, wm.log)` always equals the state. Loading starts a new baseline; whether history is kept is decided by the `history` option, not by loading: with history on a load or restore is one undo step you can take back, and the undo stack from before it is retained.
+
+**`reset()`.** Puts the baseline back. By default (`history: "keep"`) it is one undo step, so it can be taken back, and the log restarts. `{ history: "clear" }` forgets the undo and redo history and the log as well, leaving the baseline as the only state; `canUndo` is then `false`. When the state is already the baseline (and, for `"clear"`, there is nothing to forget) it is `unchanged`. It emits `state/reset`. A reset is **not** clearing the desktop: closing every window leaves config, workspaces, outputs and rules as they are, while a reset puts all of them back to the baseline (and so, windows too).
+
+**`clone(overrides?)`.** A new manager over the *current* state. It shares the immutable state (so a function layout spec survives, which a JSON round trip would drop) and the configuration that is plain settings: `layouts`, `modifiers`, `extensions`, `drops`, `history` and `catalog`. It does **not** get a renderer, `renderers`, `schedule`, `onEffect`, `onRejected`, subscriptions, the log or the undo history: its `origin` is the state it was cloned at and its history starts empty (on, when the original had it on). Pass `overrides` (any of those options, plus `state`) to give it live parts of its own. Disposing either manager never affects the other.
+
 ## Rejections the manager adds
 
 `update` cannot see the interpreter registry, so the manager refuses a layout type no interpreter knows (anything not in `LAYOUTS` or the `layouts` option). Otherwise every later render would throw in `derive`:
@@ -339,6 +464,8 @@ A token is only extended while nothing has been undone since. A gesture command 
 | `layout/toggle` | `a`, `b` | `unknown-layout` |
 
 A function spec is never "unknown". The check also runs in `simulate`.
+
+After `wm.dispose()` every command is rejected `disposed` (see [Subscribe, observe and dispose](#subscribe-observe-and-dispose)).
 
 It also refuses a [window reference](#window-references) that belongs to another manager, in any command's `id`, `target`, `parent` or `anchor.to`:
 

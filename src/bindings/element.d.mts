@@ -37,7 +37,12 @@ export interface Stage {
   palette: Palette | null;
   /** The pop-out handle, when `popouts` (or a `"popout"` chrome button) switched it on. */
   popouts: Popouts | null;
+  /** Release the stage's bindings (input, renderer, sync, palette, pop-outs, direction) and cancel its queued commit; the manager is left alone. Idempotent. */
+  dispose(): void;
+  /** Same as `dispose()`. */
   detach(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
 }
 
 /** The reusable core of `<wa-stage>`: a manager, a DOM renderer and an input adapter on a host element. */

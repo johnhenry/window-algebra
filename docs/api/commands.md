@@ -17,7 +17,7 @@ A command is a plain object that expresses intent: `{ type: "window/focus", id: 
 - [Workspaces and the scratchpad](#workspaces-and-the-scratchpad): [`window/move-to-workspace`](#windowmove-to-workspace), [`window/to-scratchpad`](#windowto-scratchpad), [`scratchpad/toggle`](#scratchpadtoggle), [`window/from-scratchpad`](#windowfrom-scratchpad), [`workspace/create`](#workspacecreate), [`workspace/activate`](#workspaceactivate), [`workspace/remove`](#workspaceremove), [`workspace/rename`](#workspacerename), [`workspace/reorder`](#workspacereorder), [`workspace/move-to-output`](#workspacemove-to-output)
 - [Outputs](#outputs): [`output/create`](#outputcreate), [`output/remove`](#outputremove), [`output/focus`](#outputfocus), [`output/reorder`](#outputreorder)
 - [Layout](#layout): [`layout/set`](#layoutset), [`layout/to-tree`](#layoutto-tree), [`layout/set-ratio`](#layoutset-ratio), [`layout/rotate-split`](#layoutrotate-split), [`layout/resize-split`](#layoutresize-split), [`layout/toggle`](#layouttoggle)
-- [Configuration and rules](#configuration-and-rules): [`config/set`](#configset), [`rules/set`](#rulesset)
+- [Configuration and rules](#configuration-and-rules): [`config/set`](#configset), [`rules/set`](#rulesset), [rule commands](#rule-commands)
 - [Custom commands](#custom-commands)
 
 ## The update protocol
@@ -83,13 +83,13 @@ Effects: `render`, `{ type: "focus", id: target }`.
   layer?, anchor?, workspace?, data?, draggable?, app?, focus? }
 ```
 
-Creates a window. The fields become the [window record](./state.md#window-record); defaults come from the role and `config`. Then the [window rules](./queries.md#rules) in `config.rules` are applied. A rule only fills in fields the command did **not** set explicitly (an own property of the command, even if its value is `undefined`). Rules apply in order, a later rule overrides an earlier one field by field, and `placement`/`constraints` merge one level deep. If a rule set `constraints`, the placement is re-clamped with `constrainSize`.
+Creates a window. The fields become the [window record](./state.md#window-record); defaults come from the role and `config`. Then the enabled, matching **creation** [window rules](./queries.md#rules) in `config.rules` are applied (continuous rules follow, as policies). A rule only fills in fields the command did **not** set explicitly (an own property of the command, even if its value is `undefined`). Rules apply lowest priority first (ties in list order), a later rule overrides an earlier one field by field, and `placement`/`constraints` merge one level deep. If a rule set `constraints`, the placement is re-clamped with `constrainSize`.
 
 The window is appended to its workspace's `windows`, inserted into its BSP tree (splitting the currently focused window's leaf) when the workspace is `bsp` and the window is tiled, and pushed on top of its layer's stack.
 
 It is then focused through the focus policy, **unless** `focus: false` is given or the window landed on a workspace other than the active one.
 
-- **Events:** `window/created { id, rules? }` (`rules` is the array of matched rule indices, present only when at least one matched), followed by the focus events.
+- **Events:** `window/created { id, rules?, ruleIds? }` (`rules` is the array of applied creation-rule indices and `ruleIds` their ids, present only when at least one applied), then `window/policy-changed` for each continuous rule that took a field, followed by the focus events.
 - **Effects:** `render`, plus `focus` when focused.
 - **Rejections:** `missing-id` (not a non-empty string), `duplicate-id`, `unknown-parent`, `hidden-parent` (the parent is hidden in the scratchpad), `parent-on-other-workspace` (a modal dialog on another workspace than its parent), `unknown-role` (not in `ROLES`), `unknown-layer` (not in `LAYERS`), `unknown-mode` (not `tiled` or `floating`), `unknown-workspace` (after rules: a rule may send the window to a workspace that does not exist).
 
@@ -805,7 +805,7 @@ xmonad `ToggleLayouts`. It flips a workspace between two layout specs. The curre
 Shallow-patches `state.config` with every field of the command except `type`. A plain-object value merges one level deep into a plain-object existing value (`{ drag: { tiled: "swap" } }` keeps the other drag settings). Anything else replaces. Validation (all or nothing; any failure rejects the whole patch):
 
 - `drag`: a plain object; `tiled` in `DRAG_MODES`; `tooSmall` in `"allow"`/`"reject"`; `edgeZone` a number in `[0, 0.5]`; `toFloating` in `"modifier"`/`"threshold"`/`"off"`; `toTiled` in `"modifier"`/`"always"`/`"off"`.
-- `rules`: `validRules(rules)`.
+- `rules`: `validRules(rules)`; rules without an `id` get one, and a repeated `id` rejects the patch (`duplicate-rule-id`).
 - `urgency`: a plain object; `clearOnFocus` a boolean.
 - `snap`: a plain object; `edges` a boolean; `threshold` and `magnet` numbers ≥ 0; `zones` in `"halves-quarters"`/`"halves"`/`"quarters"`/`"off"`.
 
@@ -823,11 +823,28 @@ Shallow-patches `state.config` with every field of the command except `type`. A 
 { type: "rules/set", rules }
 ```
 
-Replaces `config.rules` wholesale (it is shorthand for `config/set { rules }`). Rules apply to windows created afterwards, not to existing ones. See [Queries › Rules](./queries.md#rules) for the rule shape.
+Replaces `config.rules` wholesale (it is shorthand for `config/set { rules }`, and the way to keep the old bulk form). Creation rules apply to windows created afterwards, not to existing ones; continuous rules are reconciled with the new list at once. See [Queries › Rules](./queries.md#rules) for the rule shape.
 
-- **Events:** `rules/changed { rules }`.
+**What bulk replacement invalidates.** A rule you give with an `id` keeps it: handles to it stay valid and its continuous policies stay in force. A rule without one gets a fresh `rule-<n>` (the counter only goes up). Every old id missing from the new list is gone: its handle is stale (operations are rejected `unknown-rule`), and the fields its continuous policies still held are given back (a user's own value is left alone). To keep a rule across a replacement, give it its id.
+
+- **Events:** `rules/changed { rules }` (the stored rules, with ids), then `window/policy-changed` for each window field a continuous rule took or gave back.
 - **Effects:** `render`.
-- **Rejections:** `invalid-rules`.
+- **Rejections:** `invalid-rules`, `duplicate-rule-id`.
+
+### Rule commands
+
+One rule at a time, by stable id, so changing one policy never means rebuilding the list. All of them are atomic (a rejection changes nothing) and part of the ordinary history, log and replay. The manager wraps them as `addRule`, `replaceRule`, `removeRule`, `enableRule`, `disableRule`, `toggleRule`, `moveRule` and [rule handles](./manager.md#rules-individual-handles).
+
+| Command | Payload | Events | Rejections |
+| --- | --- | --- | --- |
+| `rule/add` | `rule`, `index?` (default: the end) | `rule/added { id, index }` | `invalid-rule`, `invalid-index`, `duplicate-rule-id` |
+| `rule/replace` | `id`, `rule` | `rule/replaced { id, index }` | `unknown-rule`, `invalid-rule` |
+| `rule/remove` | `id` | `rule/removed { id, index }` | `unknown-rule` |
+| `rule/enable`, `rule/disable` | `id` | `rule/enabled`, `rule/disabled { id, index }` | `unknown-rule` |
+| `rule/toggle` | `id` | `rule/enabled` or `rule/disabled` | `unknown-rule` |
+| `rule/move` | `id`, `index` (where it ends up) | `rule/moved { id, index, previous }` | `unknown-rule`, `invalid-index` |
+
+Each also emits `rules/changed`, then `window/policy-changed` for the windows a continuous rule gained or lost. Enabling an enabled rule, disabling a disabled one and moving a rule to its own place are `unchanged`. `rule/replace` keeps the rule's id and place, replaces the rest of its definition, and leaves `enabled` as it was unless the new rule says (a replacement can never silently re-enable). The new rule may repeat the `id`, never change it. Duplicate selectors are allowed: two rules with the same `match` are two rules, applied by priority and order like any other.
 
 ## Custom commands
 

@@ -16,11 +16,11 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 
 ## State shape
 
-`createState()` returns (with `STATE_VERSION` 2):
+`createState()` returns (with `STATE_VERSION` 3):
 
 ```js
 {
-  version: 2,                       // STATE_VERSION; see versioning.md
+  version: 3,                       // STATE_VERSION; see versioning.md
   config: { ...DEFAULT_CONFIG },    // see "Configuration" below
   windows: { [id]: WindowRecord },
   workspaces: { [id]: WorkspaceRecord },
@@ -33,6 +33,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
   stack: { background: [], normal: [], top: [], modal: [], popover: [], notification: [], system: [] },
   lastScratchpad: null,             // default target of `scratchpad/toggle {}`
   urgent: [],                       // urgent window ids, oldest first
+  ruleSeq: 0,                       // counter behind generated rule ids (rule-<n>); only goes up
 }
 ```
 
@@ -52,6 +53,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 | `stack` | Stacking order **within each layer**, bottom to top. Every window appears in exactly one layer's list (its `layer`). A tiled window's position here does not affect painting (see `paintOrder` in [Queries](./queries.md)). |
 | `lastScratchpad` | The most recently hidden or shown scratchpad window, used when `scratchpad/toggle` has no `id`. |
 | `urgent` | Ids with an urgency hint, oldest first. |
+| `ruleSeq` | The counter behind generated rule ids (`rule-1`, `rule-2`, ...). It only goes up, so a removed rule's generated id is never reused. |
 
 ## Window record
 
@@ -76,6 +78,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 | `app` | string | absent | Stored only when given. An application or window-class id (like `WM_CLASS`), matched by rules. |
 | `sticky` | `true` | absent | Set by `window/set-sticky`. The window is visible on every workspace of its output. |
 | `scratchpad` | `true` | absent | Set by `window/to-scratchpad`. Cleared when the window is moved to a workspace directly. |
+| `policy` | `{ draggable?, constraints? }` | absent | Present only while a continuous [rule](./queries.md#rules) governs a field: `{ rule, base, applied }`, or `{ overridden: true }` once the user changed it. Read it with `governedFields(win)` / `rulesFor`. |
 
 Default layer by role: `notification` → `"notification"`; `popover`, `menu`, `tooltip` → `"popover"`; any other role with `modal: true` → `"modal"`; `panel` → `"top"`; everything else → `"normal"`.
 
@@ -144,7 +147,7 @@ Any window with `status: "maximized"` fills the stage (`place({ top: 0, right: 0
 | `drag.toTiled` | `"modifier"` | When a dragged floating window may drop into the layout: `"modifier"`, `"always"` or `"off"`. The pure `window/drop` accepts a floating window unless this is `"off"`. | one of the three |
 | `drag.crossWorkspace` | `true` | Dropping on a `[data-wm-workspace-target]` element moves the window to that workspace. | no |
 | `drag.follow` | `false` | A cross-workspace drop also activates the target workspace (`follow: true`). | no |
-| `rules` | `[]` | Declarative window rules, applied at `window/create`. See [`rules/set`](./commands.md#rulesset) and [Queries › Rules](./queries.md#rules). | `validRules` |
+| `rules` | `[]` | Declarative window rules (creation defaults and continuous policies, each with a stable `id`). See [`rules/set`](./commands.md#rulesset) and [Queries › Rules](./queries.md#rules). | `validRules` |
 | `urgency.clearOnFocus` | `true` | Focusing an urgent window clears its hint. | boolean |
 | `snap.edges` | `true` | While dragging a floating window, approaching a stage edge or corner previews a half, quarter or maximize placement and applies it on release. | boolean |
 | `snap.threshold` | `16` | How close in px the pointer must be to a stage edge or corner. Screen pixels: on a zoomed stage (`attachInput`'s `coordinates`) it is divided by the zoom. | `≥ 0` |

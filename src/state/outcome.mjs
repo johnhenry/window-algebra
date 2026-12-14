@@ -12,7 +12,7 @@
  */
 import { diffStates, same } from "./diff.mjs";
 
-const MISSING = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split", "foreign-reference"]);
+const MISSING = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split", "foreign-reference", "unknown-rule"]);
 const INVALID = new Set(["unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone", "unknown-command"]);
 /** The closed set of failure categories (shared with Constrain). */
 export const CATEGORIES = Object.freeze(["invalid", "missing", "conflict", "failed"]);

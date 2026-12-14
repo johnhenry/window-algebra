@@ -14,6 +14,7 @@ import { createPalette } from "../browser/palette.mjs";
 import { attachDirection } from "../browser/direction.mjs";
 import { attachPopouts } from "../browser/popouts.mjs";
 import { DEFAULT_CHROME_BUTTONS } from "../browser/chrome.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 
 /**
  * @param {Element} host mount point (usually the custom element itself)
@@ -43,6 +44,7 @@ import { DEFAULT_CHROME_BUTTONS } from "../browser/chrome.mjs";
  */
 export const attachStage = (host, options = {}) => {
   const { wm = createWindowManager(options.manager), anchorFallback, surfaceFor, input, sync, palette, chrome, popouts, direction = "auto", schedule = createFrameScheduler(), coordinates } = options;
+  const ownsSchedule = options.schedule === undefined;
   if (direction === "ltr" || direction === "rtl") {
     if (wm.getState().config?.direction !== direction) wm.dispatch({ type: "config/set", direction });
   }
@@ -57,21 +59,22 @@ export const attachStage = (host, options = {}) => {
   const detachInput = attachInput({ root: host, wm, ...(popoutsHandle ? { popouts: popoutsHandle } : {}), ...(coordinates ? { coordinates } : {}), ...input });
   const syncHandle = sync ? attachSync({ wm, ...(sync === true ? {} : sync) }) : null;
   const paletteHandle = palette ? createPalette({ wm, document: host.ownerDocument, ...(popoutsHandle ? { popouts: popoutsHandle } : {}), ...(palette === true ? {} : palette) }) : null;
-  return {
-    wm,
-    renderer,
-    sync: syncHandle,
-    palette: paletteHandle,
-    popouts: popoutsHandle,
-    detach() {
-      popoutsHandle?.detach();
-      syncHandle?.detach();
-      paletteHandle?.detach();
-      directionHandle?.detach();
-      live = false; // a commit still queued for the next frame must not touch the torn-down renderer
+  const handle = { wm, renderer, sync: syncHandle, palette: paletteHandle, popouts: popoutsHandle };
+  // The stage owns its bindings, never the `wm` it was given: disposing releases them (and cancels the commit still
+  // queued for the next frame) and leaves the manager usable for a fresh stage.
+  return makeDisposable(
+    handle,
+    () => {
+      live = false;
+      if (ownsSchedule) schedule.cancel();
+      popoutsHandle?.dispose();
+      syncHandle?.dispose();
+      paletteHandle?.dispose();
+      directionHandle?.dispose();
       unsubscribe();
-      detachInput();
-      renderer.destroy?.();
+      detachInput.dispose();
+      renderer.dispose();
     },
-  };
+    ["detach"],
+  );
 };

@@ -20,6 +20,7 @@ The effectful edge. Everything here is exported from `@johnhenry/window-algebra/
 - [Window chrome](#window-chrome) (`chrome`, `chromeSurface`)
 - [Surfaces](#surfaces)
 - [Schedulers](#schedulers)
+- [Disposal](#disposal)
 - [attachPopouts](#attachpopouts)
 - [attachSync](./sync.md) (cross-tab sync, its own page)
 - [createPalette](./palette.md) (the command palette, its own page)
@@ -58,7 +59,7 @@ It reconciles a render tree into real DOM:
 | `animate` (getter), `setAnimate(value)` | Whether animation is configured, and a way to turn it on or off or reconfigure `duration`/`easing` later. |
 | `release(id)` | Detaches a view's element from the renderer's bookkeeping **without** touching the DOM or unmounting its surface, and returns `{ element, surface }` (or `undefined`). The next commit neither recreates nor sweeps it. Used by pop-outs. |
 | `adopt(id, element, surface?)` | The reverse: re-registers the element (and its still-mounted surface) so the next commit reuses and re-patches it instead of mounting a fresh surface. |
-| `destroy()` | Unmounts every surface, removes every element, and disconnects the observer. |
+| `dispose()` / `destroy()` / `[Symbol.dispose]()` | Unmounts every surface (once), removes every element and disconnects the observer. Idempotent; `destroy()` is the older name for the same call. A `commit` that arrives afterwards (a queued scheduler task) is ignored. `closed` says whether it has run. |
 | `styleOf(key)` | Debug helper: the inline style text recorded for a key. |
 
 **The JS anchor fallback.** With `anchorFallback`, the native anchor declarations are stripped and each anchored element is positioned with `left`/`top` computed from measured rects. Side-anchored elements run the full [`positionPopup`](./geometry.md#positionpopupanchorrect-popupsize-stage-options), including `slide` and `resize` (setting `width`/`height` when it shrinks something). Inside-anchored elements are aligned by `justify-self`/`align-self`. Coordinates and sizes it set are cleared when an element stops being anchored. With [`coordinates`](#zoomed-and-unbounded-stages-a-canvas), the rects are converted to stage units first, so it positions correctly inside a zoomed root.
@@ -67,7 +68,7 @@ It reconciles a render tree into real DOM:
 
 ## `attachInput(options)`
 
-Turns pointer and keyboard events inside `root` into commands. The geometry math lives in the pure helpers; this only wires events. It returns a `detach()` function that cancels any gesture in progress, removes every listener, removes its own announcer region and unsubscribes.
+Turns pointer and keyboard events inside `root` into commands. The geometry math lives in the pure helpers; this only wires events. It returns a detacher: call it (as before), or `dispose()` it, or `using` it. It cancels any gesture in progress, removes every listener, removes its own announcer region and unsubscribes, once; calling it again does nothing (`closed`).
 
 ```js
 attachInput({
@@ -335,11 +336,23 @@ A surface is anything that can be displayed inside a view. The window manager ne
 | `canvasSurface(draw, { document? })` | A full-size `<canvas>` repainted by `draw(canvas, { width, height, ratio })` whenever the view's size changes (`ResizeObserver`; a single paint without one). The backing store is scaled by `devicePixelRatio`. `kind: "canvas"`, and `.canvas` exposes the element. |
 | `createSurfaceRegistry(initial?)` | A `surfaceFor` function backed by a `Map`, with `.set(id, surface)` (chainable), `.delete(id)` and `.has(id)`. The renderer asks `surfaceFor` on every commit until it returns a surface. After that it never asks again for as long as the view stays rendered, so replacing a registry entry does not swap a surface that is already mounted. |
 
+## Disposal
+
+Every handle the browser edge returns follows one convention (the manager's side is in [The manager](./manager.md#subscribe-observe-and-dispose)): `dispose()` and `[Symbol.dispose]()` release it, **idempotently**, and `closed` says whether it has been. The older names stay as aliases:
+
+| Handle | Release | Alias |
+| --- | --- | --- |
+| `createDomRenderer(...)` | `dispose()` | `destroy()` |
+| `attachInput(...)` (a function) | `dispose()`, or call it | calling it |
+| `attachSync`, `attachPopouts`, `createPalette`, `attachDirection`, `attachStage` | `dispose()` | `detach()` |
+
+`attachStage().dispose()` releases everything it attached (input, renderer, sync, palette, pop-outs, direction following), cancels the commit still queued for the next frame, and never disposes the manager it was given. To reconnect with fresh resources, dispose the old handles and attach new ones to the same manager; the new renderer paints the current state at once. With `using`, handles are released in reverse order at the end of the block. The type declarations use `Disposable`/`Symbol.dispose` from TypeScript's `esnext.disposable` lib: add it to `lib` (or set `skipLibCheck`) if your target is older than ES2026.
+
 ## Schedulers
 
 | Export | Description |
 | --- | --- |
-| `createFrameScheduler(requestFrame?)` | Coalesces commits: many scheduled tasks within a frame run only the **most recent** one, on the next `requestAnimationFrame` (or a 16 ms `setTimeout` without one). Pass it as the manager's `schedule` so a burst of commands produces one DOM commit per frame. |
+| `createFrameScheduler(requestFrame?, cancelFrame?)` | Coalesces commits: many scheduled tasks within a frame run only the **most recent** one, on the next `requestAnimationFrame` (or a 16 ms `setTimeout` without one). Pass it as the manager's `schedule` so a burst of commands produces one DOM commit per frame. It also has `cancel()` (drop the pending task and its frame: nothing runs) and `flush()` (run the pending task now); `cancelFrame` undoes `requestFrame`'s return value (the browser's own by default). |
 | `immediateScheduler(task)` | Runs the task immediately (the manager's default; also for tests and server rendering). |
 
 ## `attachPopouts`
@@ -363,6 +376,6 @@ attachPopouts({
 
 **Other paths**: if the window leaves `"popped-out"` some other way (`window/restore`, undo/redo), the popup is closed and the surface **remounts fresh** in the main document. If the window closes (`window/closed`), the popup closes.
 
-**`isPoppedOut(id)`** reports whether this helper has a popup open for the window. **`detach()`** stops listening and closes every popup without dispatching pop-in.
+**`isPoppedOut(id)`** reports whether this helper has a popup open for the window. **`dispose()`** (`detach()` is the same call; `using` works) stops listening and closes every popup without dispatching pop-in. Idempotent.
 
 Most browsers reload an iframe whenever it is adopted into another document, so an iframe surface's state resets on the way out, however it comes back. Other content (inputs, canvases, in-page state) survives the round trip.

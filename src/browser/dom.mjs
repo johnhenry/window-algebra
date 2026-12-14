@@ -12,6 +12,7 @@ import { styleText } from "../css/compile.mjs";
 import { positionPopup } from "../geometry/positioner.mjs";
 import { buildChrome, normalizeChrome } from "./chrome.mjs";
 import { coordinateSpace } from "./coordinates.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 
 const supportsAnchors = (win) => {
   try {
@@ -422,7 +423,8 @@ export const createDomRenderer = ({ root, surfaceFor = () => undefined, document
     if (useFallback) positionAnchoredFallback();
   };
 
-  return {
+  let destroyed = false;
+  const renderer = {
     /** The host element the render tree is mounted inside (the `root` option). */
     root,
 
@@ -433,6 +435,7 @@ export const createDomRenderer = ({ root, surfaceFor = () => undefined, document
      * transitioning, which keeps rapid commits from stacking transitions.
      */
     commit(renderTree, { immediate = false } = {}) {
+      if (destroyed) return;
       const canAnimate = animateConfig && !immediate && !pendingTransition &&
         typeof doc.startViewTransition === "function" && !prefersReducedMotion(doc.defaultView);
       if (!canAnimate) {
@@ -528,7 +531,19 @@ export const createDomRenderer = ({ root, surfaceFor = () => undefined, document
       if (surface) mounted.set(id, surface);
     },
 
-    destroy() {
+
+    /** Debug helper: current inline style text of a keyed element. */
+    styleOf(key) {
+      const record = records.get(key);
+      return record ? styleText(record.style) : undefined;
+    },
+  };
+  // `dispose()` / `Symbol.dispose` release the renderer (idempotent); `destroy()` stays as an alias. A commit that
+  // arrives afterwards (a scheduler task still queued) is ignored, never touching the torn-down DOM.
+  return makeDisposable(
+    renderer,
+    () => {
+      destroyed = true;
       observer?.disconnect();
       for (const surface of mounted.values()) surface.unmount?.();
       mounted.clear();
@@ -540,11 +555,6 @@ export const createDomRenderer = ({ root, surfaceFor = () => undefined, document
       records.clear();
       root.removeAttribute("data-wm-root");
     },
-
-    /** Debug helper: current inline style text of a keyed element. */
-    styleOf(key) {
-      const record = records.get(key);
-      return record ? styleText(record.style) : undefined;
-    },
-  };
+    ["destroy"],
+  );
 };
