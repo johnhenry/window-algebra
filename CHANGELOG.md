@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Additive for 0.3.0, with one state-shape change: `STATE_VERSION` is 4. The version is not bumped here; the release PR does that. Migration notes: [docs/migration/0.3.0.md](docs/migration/0.3.0.md). (#41.) Introduced in 59cc624.
+
+### Added
+
+- **Extension-data slot (#41).** `state.extensions` is `{ [namespace]: JSON }` (plain, serializable, at most `MAX_EXTENSION_BYTES` (262144) per value) for a package that layers something on the manager (the constrain window-algebra adapter, for its links) and so far had to hide data as inert entries in `config.rules`, which `setRules` wipes. Commands `extension/set { namespace, value }` and `extension/remove { namespace }` (event `extension/changed`) are ordinary commands: history, log, replay, `history: false`, gestures, `batch`. The manager has `wm.extensionData(ns)`, `wm.setExtensionData(ns, value, meta?)`, `wm.removeExtensionData(ns, meta?)` and `wm.extensionNamespaces`, the first three also on the staged manager of `transaction`/`simulate`, so a data edit and placements are one transaction and one undo step. `createWindowManager({ extensionData: { [ns]: { version, validate, migrate } } })` validates what is set and, wherever a state arrives (`createState`, `createWindowManager({ state })`, `load`, `restoreState`, `clone`, and `replay(state, commands, extensions, { extensionData })`), migrates registered data to its version and validates it; a bad payload refuses the whole state (`invalid-extension-data`, `future-extension-version`, category `invalid`, `state/load-rejected` with a `detail`), and data for unregistered namespaces is kept untouched. `state.extensionVersions` records the version each value was written at. Policies read it as `ctx.state.extensions`; `snapshot`, `serialize`, `diffStates(...).extensions` and the explain module (`inspectExtensions`, `wm.inspectExtensions()`, the `namespace` of an explained command) include it; `setRules`, `config/set` and rule commands never touch it. New exports: `createExtensionData`, `MAX_EXTENSION_BYTES`, `MAX_NAMESPACE_LENGTH`. Reference: [docs/api/extensions.md](docs/api/extensions.md).
+- **`window/set-data { id, data }` (#41).** A window's `data` could be set only at creation; `wm.setData(id, data)` changes it later (event `window/data-changed`), history-aware.
+- **A joint view of the proposed edit in policies (#41).** Every policy hook (`applies`, `prefer`, `constrain`, `check`, `companions`) gets `ctx.root` (the edited window) and `ctx.proposal`, a read-only map of window id to proposed rect for the root and every companion decided so far, so a companion's `check` can verify the committed joint placement. A requirement may have `checkAll(ctx)`, run once per command after every window (root and companions, after size limits) is final, over the full proposal; failing it rejects the whole command (`policy-violation`, `detail.reason` from the policy). See [the manager reference](docs/api/manager.md#the-joint-proposal-ctxproposal-ctxroot-and-checkall).
+
+### Changed
+
+- **`STATE_VERSION` is 4.** A `3 → 4` migration adds the empty `extensions` and `extensionVersions`. A 0.3.0 snapshot is refused by 0.2.x (`future-version`), so an older build never silently drops the slot; states saved by 0.2.x load in 0.3.0. `COMMANDS` lists 69 commands (the three above), `COMMAND_CATALOG` describes them, and a whole-state or whole-`diffStates` deep-equal sees the new keys.
+- Size budgets raised deliberately (`.` 69500, `./browser` 73000, `./react` and `./element` 90000, `./explain` 30000, tarball 325000 / 1120000): the slot's module, the handlers, the pipeline context and the larger declarations. Tests: `test/extension-data.test.mjs`, `test/proposal-context.test.mjs`, `test/types/extension-data.mts`.
+
 ## 0.2.0 — one geometry and result contract, transactions, gestures, policies, rules, explain (2026-12-14)
 
 ### Tests
