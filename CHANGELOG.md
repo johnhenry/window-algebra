@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migration guide with before/after examples and the first-party consumer audit: [docs/migration/0.2.0.md](docs/migration/0.2.0.md). The version is not bumped here; the release PR does that. (#21, #22, #23, #24.) Commit: the squash of this branch, `feat/wa-1-geometry-refs-edits`.
+
+### Changed (breaking)
+
+- **`wm.move(id, { x?, y? }, meta?)` and `wm.resize(id, { width?, height? }, meta?)` replace the positional forms (#22).** Omitted fields are preserved. The old `wm.move(id, x, y)` / `wm.resize(id, width, height)` throw a `TypeError` that names the migration guide. The commands (`window/move`, `window/resize`), `simulate(command, state?)`, saved logs and `STATE_VERSION` are unchanged. Mallory (`^0.1.4`) has no call sites to change: it dispatches the commands.
+
+### Added
+
+- **`wm.edit(id, { x?, y?, width?, height? }, meta?)` (#22).** One atomic command for a mixed change (`window/move` when no size field is present, otherwise `window/resize`): one event, log entry, undo step and notification, native size limits applied. An empty patch is a no-op (no command, history or notification); an unknown field or non-object patch throws `TypeError`; an invalid value is an `invalid-geometry` rejection that changes nothing. `"center"` is kept as a request. New types `MovePatch`, `ResizePatch`, `EditPatch`.
+- **Window references (#23).** `wm.ref(id)` returns the same frozen, manager-owned object for an id; `wm.refs` lists the live windows' references. `ref.id`, `ref.exists` and `ref.window` (looked up live, never a retained record). Every window-taking manager method accepts an id or a reference; the log, history and serialized commands keep plain ids. A reference follows its id through updates, close, re-creation, undo/redo and `load`; another manager's reference is refused as `command/rejected` with the new reason `foreign-reference`. New types `WindowRef`, `WindowTarget`.
+- **Geometry vocabulary and resolved geometry (#21).** `Point<T = number>`, `Size<T = number>`, `Rect<T = number>` (aligned with johnhenry/constrain#14) and `Insets<T = number>`; `Placement` is now `Point<Coordinate> & Size` (the same shape as before). New pure functions: `placementOf`, `resolvePlacement`, `windowGeometry` (a discriminated `ResolvedRect`: a rectangle with its `source`, or `{ available: false, reason }` for `unknown-window`, `not-shown`, `tiled`, `css-positioned`, `css-placement`, `no-stage`), plus `wm.placement(id)` and `wm.rect(id, { stage }?)`. Physical versus logical edges (`physicalEdge`, `logicalEdge`, `physicalEdges`, `logicalEdges`, `mirrorInline`, `toLogicalRect`, `toPhysicalRect`) and `createCoordinateSpaces` (stage, output, viewport, world; translation plus uniform scale, or a `coordinates` hook). Documented in [docs/api/geometry.md](docs/api/geometry.md); `demo/geometry.html` shows `wm.rect` beside `measure()`.
+- **Typed handler maps (#24).** `HandlerMap<C>` (a required, narrowed handler per custom command type plus optional narrowed overrides of built-ins), `BuiltInHandlers`, `CustomHandlers<C>`, `CommandsOf<H>`, `HandlerResult`, and `defineHandlers<C>()` (identity at run time) for composing maps with object spread. `createWindowManager<C>({ extensions })` narrows every handler with no annotation; `createWindowManager({ extensions })` infers `C` from annotated handlers, and `dispatch`, `simulate`, `log`, `history.ignore` and `onRejected` follow. `update`, `reduce` and `replay` check a custom command against its map. Registration needs nothing but this package (no Constrain). Strict positive and negative suites: `test/types/handlers.mts`, `test/types/geometry-edits-refs.mts`.
+
+### Type-level changes that can surface new errors in TypeScript
+
+- A custom command passed to `update`/`reduce`/`replay` with a literal handler map that does not handle it is now an error (any string `type` used to be accepted). A `Record<string, CommandHandler>` registry is still accepted.
+- Window-taking `WindowManager` parameters widened from `string` to `WindowTarget`.
+
 ## 0.1.4 — hooks for hosts that own undo and announcements (2026-10-20)
 
 Additive: nothing changes without the new options and calls, so `^0.1.0` picks this up. Asked for by Viaframe (a spatial notebook) (#14).

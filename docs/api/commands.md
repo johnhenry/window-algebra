@@ -843,4 +843,12 @@ update(state, { type: "window/center", id: "calc" }, handlers);
 createWindowManager({ extensions: handlers }); // or once, for every dispatch
 ```
 
+In TypeScript the map is typed by command type, so `command` is narrowed with no annotation and a wrong payload is an error; see [TypeScript types › Handler maps](./types.md#handler-maps). `defineHandlers` checks and groups handlers:
+
+```ts
+const handlers = defineHandlers<{ type: "window/center"; id: string }>({
+  "window/center": (state, command) => ({ state }),   // command: { type: "window/center"; id: string }
+});
+```
+
 A handler must stay pure: return a new state, never mutate the input, and return the same reference for a no-op. An extension can override a built-in (`"window/close": myClose`); `COMMANDS` still lists only the built-ins. To change what `window/drop` means for a layout, don't override the command. Register a drop interpreter instead (see [Drag and drop](./drops.md)).

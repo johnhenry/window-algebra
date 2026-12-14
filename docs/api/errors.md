@@ -42,10 +42,11 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `unknown-status` | the status setters (internal guard; not reachable through the built-in commands) |
 | `unknown-zone` | `window/drop`: not a `DROP_ZONES` value, or the interpreter maps it to no op |
 | `unknown-split` | `layout/resize-split` |
+| `foreign-reference` | the manager: any command whose `id` or `target` is a [window reference](./manager.md#window-references) from another manager |
 | `unknown-layout` | the manager: `layout/set`, `workspace/create`, `layout/toggle` with a type no interpreter knows |
 | `invalid-layout` | `layout/set`, `layout/toggle` |
 | `invalid-ratio` | `layout/set-ratio` |
-| `invalid-geometry` | `window/move`, `window/resize` |
+| `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
 | `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder` |
@@ -94,6 +95,10 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `derive` / `wm.present` / a render | `TypeError` | no interpreter for the workspace's layout type, or an interpreter that returned a non-node. The manager rejects unknown types up front to prevent this. |
 | `createState` | `TypeError` | `workspaces` is empty |
 | `createResize` | `TypeError` | an unknown edge |
+| `wm.move`, `wm.resize`, `wm.edit` | `TypeError` | a patch that is not a plain object, an unknown field, a field that belongs to the other method, or the removed positional form (see [Migrating to 0.2.0](../migration/0.2.0.md)). A bad *value* is an `invalid-geometry` rejection instead. |
+| `wm.ref` | `TypeError` | an empty or non-string id, or a reference from another manager |
+| `createCoordinateSpaces(...).convert` | `TypeError` | an unknown space or output, an ambiguous output, or a non-positive scale |
+| `defineHandlers` | `TypeError` | not an object, or a value that is not a function |
 | `defineWindowAlgebraElement` | `Error` | no `customElements`/`HTMLElement` available and none passed in |
 | an extension handler | whatever it throws | `update` does not catch exceptions from your handlers; keep them pure and total |
 

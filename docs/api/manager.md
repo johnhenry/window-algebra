@@ -10,6 +10,9 @@
 - [State access and dispatch](#state-access-and-dispatch)
 - [Rendering and outputs](#rendering-and-outputs)
 - [Convenience methods](#convenience-methods)
+- [Geometry edits: `move`, `resize`, `edit`](#geometry-edits-move-resize-edit)
+- [Window references](#window-references)
+- [Resolved geometry: `placement` and `rect`](#resolved-geometry-placement-and-rect)
 - [History, log and replay](#history-log-and-replay)
 - [Gestures](#gestures)
 - [Serialize and load](#serialize-and-load)
@@ -22,7 +25,7 @@ createWindowManager({
   state,       // initial state (default: createState())
   layouts,     // extra/override layout interpreters, used by derive and by the unknown-layout check
   modifiers,   // extra/override layout modifiers for derive
-  extensions,  // extra/override command handlers for update
+  extensions,  // extra/override command handlers for update, keyed by command type (typed: see "TypeScript types")
   drops,       // extra/override drop interpreters, keyed by layout type
   renderer,    // { commit(renderTree, opts?), measure?() }: renders the FOCUSED output
   renderers,   // { [outputId]: renderer }: one renderer per output
@@ -65,7 +68,7 @@ attachInput({ root: right, wm, output: "hdmi", present: (s) => wm.present(s, { o
 
 ## Convenience methods
 
-Each is a thin `dispatch` of one command, and returns what `dispatch` returns.
+Each is a thin `dispatch` of one command, and returns what `dispatch` returns. Every method whose first parameter is a window (`id`, and `target` where there is one) takes a plain id **or** a [window reference](#window-references).
 
 | Method | Command |
 | --- | --- |
@@ -76,8 +79,11 @@ Each is a thin `dispatch` of one command, and returns what `dispatch` returns.
 | `focusNext()`, `focusPrevious()` | `focus/next`, `focus/previous` |
 | `focusUrgent()` | `focus/urgent` |
 | `raise(id, rest?)`, `lower(id, rest?)` | `window/raise`, `window/lower` |
-| `move(id, x, y)` | `window/move` |
-| `resize(id, width, height)` | `window/resize` |
+| `move(id, { x?, y? }, meta?)` | `window/move` (see [Geometry edits](#geometry-edits-move-resize-edit)) |
+| `resize(id, { width?, height? }, meta?)` | `window/resize` |
+| `edit(id, { x?, y?, width?, height? }, meta?)` | `window/move` or `window/resize`, one command |
+| `ref(id)`, `refs` | [window references](#window-references) |
+| `placement(id)`, `rect(id, { stage, output }?)` | [requested placement and resolved rectangle](#resolved-geometry-placement-and-rect) |
 | `setMode(id, mode)` | `window/set-mode` |
 | `toggleFloating(id, rest?)` | `window/toggle-floating` |
 | `minimize(id)`, `maximize(id)`, `fullscreen(id)`, `restore(id)` | status commands |
@@ -109,6 +115,82 @@ Each is a thin `dispatch` of one command, and returns what `dispatch` returns.
 
 There is no convenience method for `window/set-layer`, `window/set-title`, `window/set-constraints`, `window/detach`, `workspace/remove`, `workspace/rename`, `workspace/reorder`, `output/reorder`, `window/from-scratchpad`, `layout/to-tree`, `layout/rotate-split` or `config/set`. Use `dispatch`.
 
+## Geometry edits: `move`, `resize`, `edit`
+
+```js
+wm.move("a", { x: 40 });                       // y, width and height are kept
+wm.move("a", { x: "center", y: "center" });
+wm.resize("a", { width: 300 });                // height and position are kept; size limits apply
+wm.edit("a", { x: 40, width: 300 });           // one atomic command for a mixed change
+wm.edit("a", { x: 40, y: 60 }, { gesture });   // optional metadata: gesture, immediate, history
+```
+
+| Method | Fields | Dispatches |
+| --- | --- | --- |
+| `move` | `x`, `y` (a number, or `"center"`) | `window/move` |
+| `resize` | `width`, `height` (finite numbers ≥ 0) | `window/resize` |
+| `edit` | all four | `window/move` when no size field is present, otherwise `window/resize` (which also carries `x` and `y`) |
+
+- **Omitted fields are preserved.** A key that is absent or `undefined` never reaches the command, so `wm.log` holds exactly what was asked for.
+- **Atomic.** A mixed edit is one command: one event (`window/moved` or `window/resized`), one log entry, one undo step, one notification, one render. If any field is invalid the whole edit is rejected (`invalid-geometry`) and nothing changes. The size half goes through `constrainSize`, so the native limits (`minWidth`..`maxHeight`, aspect ratio, increments) and the `window/resized` placement (the constrained one) are the same as for `window/resize`.
+- **An empty patch is a no-op:** no command, log entry, undo step, notification or event; the result is `{ state, events: [], effects: [] }`. Naming a window that does not exist is still the `unknown-window` rejection.
+- **Invalid values are rejections.** A non-number, a non-finite number, `null` or a negative size is `command/rejected` with reason `invalid-geometry` (and `onRejected` is called), as for any command.
+- **Programmer errors throw `TypeError`:** a patch that is not a plain object, an unknown key (`{ w: 3 }`), a key that belongs to the other method (`move("a", { width: 3 })`), and the removed positional form (`move("a", 10, 10)`, whose message points at [the migration guide](../migration/0.2.0.md)).
+- **Centering.** `"center"` is stored as a request, so the window stays centred through later size changes; a numeric `x` or `y` replaces it. Under `rtl`, `x` is the offset from the inline-start (right) edge; nothing is flipped for you (see [Geometry](./geometry.md#physical-and-logical-edges)).
+- **Metadata** (the optional third argument) is limited to `gesture`, `immediate` and `history`; it cannot change the command's `type` or `id`. Absolute runs sharing a `gesture` (`move` with both `x` and `y`, or all four fields of `resize`) still coalesce into one log entry.
+- **`simulate(command, state?)`** is unchanged and still takes commands: `wm.simulate({ type: "window/resize", id: "a", width: 300 })`. The methods above are sugar over `dispatch`, so multi-window atomicity (transactions) is a separate feature of the core, not of these methods.
+
+## Window references
+
+A reference is a stable, manager-owned handle for a window **id**: an identity, not a snapshot of a record and not a rectangle.
+
+```js
+const a = wm.ref("a");          // the same frozen object every time: wm.ref("a") === a
+a.id;                           // "a"
+a.exists;                       // is there a window with this id right now?
+a.window;                       // the current record (looked up live), or undefined
+wm.refs;                        // references to every window now, in state order
+
+wm.focus(a);
+wm.edit(a, { x: 40 });
+wm.swap(a, wm.ref("b"));
+JSON.stringify(a);              // "\"a\""
+```
+
+| Situation | Behavior |
+| --- | --- |
+| Where it is accepted | Every convenience method that takes a window (`id`, `target`), plus `placement` and `rect`. `dispatch` and `simulate` also normalize a reference found in a command's `id` or `target` (types only allow strings there). |
+| What gets logged | Plain ids. `wm.log`, history, `serialize()`, `simulate` results and `onRejected`'s `command` never contain a reference, so serialized commands stay portable and `replay(wm.origin, wm.log)` is unchanged. |
+| An id that does not exist | `wm.ref("ghost")` is allowed (a reference can be taken before `create`): `exists` is `false`, `window` is `undefined`, and `wm.refs` does not list it. Using it is the normal `unknown-window` rejection. `wm.ref("")` or a non-string throws `TypeError`. |
+| Immutable updates | `ref.window` is looked up in the current state each time, so it never retains an old record: a record you read earlier stays as it was, and `ref.window` is the new one. |
+| Closed | The reference lives on: `exists` is `false` and commands are rejected `unknown-window`. |
+| Recreated under the same id | The same reference names the new window (identity is the id). A record retained from before is still the old one. |
+| Undo, redo, `load` | References follow the id: undoing a close makes `exists` `true` again; `load` of a saved state makes the references of its windows live. |
+| Another manager's reference | Refused as a `command/rejected` with reason `foreign-reference` (no state change, no log entry, `onRejected` is called). `wm.rect(foreign)` reports `{ available: false, reason: "foreign-reference" }`, `wm.placement(foreign)` is `undefined`, and `wm.ref(foreign)` throws `TypeError`. |
+
+**How this differs from the other kinds of reference.** A window reference identifies *which window*; it carries no position or size. A numeric `Rect` is a resolved rectangle ([Geometry](./geometry.md#requested-placement-and-resolved-rectangle)), and a Constrain expression reference (a symbolic `Rect<Expression>`, such as "the right edge of window `a`") is a *relationship* between geometry, resolved by Constrain, and is not interchangeable with a window reference. If a Constrain expression needs a window, give it `ref.id`. References keep a small per-id cache for the life of the manager (a few bytes per id ever referenced).
+
+TypeScript: `WindowRef` is a branded interface (it cannot be forged from an object literal), `WindowTarget = string | WindowRef`, and `refs` is `readonly WindowRef[]`. A command's `id` stays `string`, so a reference passed to `dispatch` in a literal is a type error.
+
+```ts
+const a: WindowRef = wm.ref("a");
+wm.focus(a);                                   // ok
+wm.dispatch({ type: "window/focus", id: a.id }); // ok: commands keep plain ids
+wm.dispatch({ type: "window/focus", id: a });    // error
+wm.focus({ id: "a" });                         // error: not a reference
+```
+
+## Resolved geometry: `placement` and `rect`
+
+`wm.placement(id)` is the window's **requested** placement (its `x`/`y` may be `"center"` or a CSS length). `wm.rect(id, { stage }?)` is the **resolved** numeric rectangle in stage space, or an explicit statement that there is none:
+
+```js
+wm.rect("a");   // { available: true, rect: { x, y, width, height }, source: "measured" | "placement" | "stage" }
+wm.rect("t");   // { available: false, reason: "tiled" }
+```
+
+It uses the renderer's `measure()` first (`{ output }` reads that output's renderer instead of the focused one's), then the placement of a floating window, and reads no DOM itself. See [Geometry › Requested placement and resolved rectangle](./geometry.md#requested-placement-and-resolved-rectangle) for the reasons and when a measurement is required.
+
 ## History, log and replay
 
 | Member | Description |
@@ -135,9 +217,9 @@ const wm = createWindowManager({
   },
 });
 
-wm.move("a", 10, 10);
+wm.move("a", { x: 10, y: 10 });
 wm.focus("b");          // applied, logged, notified; no undo step
-wm.move("b", 300, 50);
+wm.move("b", { x: 300, y: 50 });
 wm.undo();              // undoes the move of b
 wm.undo();              // undoes the move of a (and with it the focus of b, see below)
 ```
@@ -204,6 +286,12 @@ A token is only extended while nothing has been undone since. A gesture command 
 | `layout/toggle` | `a`, `b` | `unknown-layout` |
 
 A function spec is never "unknown". The check also runs in `simulate`.
+
+It also refuses a [window reference](#window-references) that belongs to another manager, in any command's `id` or `target`:
+
+| Command | Checked field | Reason |
+| --- | --- | --- |
+| any | `id`, `target` | `foreign-reference` |
 
 ## Snapshot and diff
 

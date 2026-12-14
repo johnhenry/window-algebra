@@ -17,15 +17,16 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | [Drag and drop](./drops.md) | Drop semantics per layout, `DROPS`, drop interpreters (`orderDrops`, `createDropHandler`, `dropInterpreterFor`), the drag-mode helpers, and the pure pointer helpers (`dropZoneAt`, `dropTargetAt`, `previewDrop`, `zoneRect`). |
 | [compile and CSS](./compile.md) | `compile`, the render-tree shape, element keys, every attribute and CSS mapping, `toHTML`, `styleText`, `tracks`, `px`, `anchorName`, `tabId`/`panelId`, `SPLITTER_SIZE`, `BASE_CSS` and its custom properties. |
 | [Theming](./theming.md) | The `--wa-*` custom properties (colours, radii, spacing, focus ring, splitter, title bar, window chrome, shadows, ghost), their light, dark and `prefers-contrast: more` defaults, `THEME_TOKENS`, `THEME_CSS`. |
-| [Geometry and interaction](./geometry.md) | The `geometry` namespace (rects, `constrainSize`, `sizeToCells`, …), `positionPopup`, move/resize/ratio gesture math (including `createPinch`, `updatePinch`, `swipeOf`), and snap zones and magnetism. |
-| [The manager](./manager.md) | `createWindowManager`: options, every method and getter, gestures, the command log, `load`/`serialize`, multiple renderers. |
+| [Geometry and interaction](./geometry.md) | The `Point`/`Size`/`Rect` types, requested placement versus resolved rectangle (`placementOf`, `resolvePlacement`, `windowGeometry`), physical and logical edges, coordinate spaces (`createCoordinateSpaces`), the `geometry` namespace (rects, `constrainSize`, `sizeToCells`, …), `positionPopup`, move/resize/ratio gesture math (including `createPinch`, `updatePinch`, `swipeOf`), and snap zones and magnetism. |
+| [The manager](./manager.md) | `createWindowManager`: options, every method and getter, object-based `move`/`resize`/`edit`, window references (`ref`, `refs`), gestures, the command log, `load`/`serialize`, multiple renderers. |
 | [Browser adapters](./browser.md) | `createDomRenderer` (reconciliation, measurement, the anchor fallback, animation, `release`/`adopt`), `attachInput` (options, markup contract, attributes it sets, keyboard), the built-in window chrome (`chrome`, `chromeSurface`), surfaces, schedulers, and `attachPopouts`. |
 | [Command palette](./palette.md) | `createPalette` (the WAI-ARIA combobox/listbox UI, shortcut, options), the pure catalog (`COMMAND_CATALOG`, `paletteEntries`, `fuzzyMatch`, field helpers), `<wa-palette>`. |
 | [Cross-tab sync](./sync.md) | `attachSync`: BroadcastChannel state snapshots, the Lamport-clock last-writer-wins policy, undo/redo and pop-out behaviour, `toSnapshot`/`fromSnapshot`. |
 | [Framework bindings](./bindings.md) | `createReactBindings` (`useWindowManager`, `useWindowState`, `WindowManagerStage`) and the `<wa-stage>` custom element (`defineWindowAlgebraElement`, `attachStage`). |
 | [Versioning and migration](./versioning.md) | `STATE_VERSION`, `migrate`, `MIGRATIONS`, what each migration step does, how to add one, and the known `config.snap` gap. |
-| [TypeScript types](./types.md) | The shipped `.d.mts` declarations: the `Command` and `Event` unions, `State`, `WindowManager<C>`, how custom commands type-check, and how the types are tested. |
+| [TypeScript types](./types.md) | The shipped `.d.mts` declarations: the `Command` and `Event` unions, `State`, `WindowManager<C>`, typed handler maps (`HandlerMap`, `defineHandlers`, `CommandsOf`) and how custom commands are inferred, and how the types are tested. |
 | [Errors](./errors.md) | What is rejected as an event and what throws, with every rejection reason in one table. |
+| [Migrating to 0.2.0](../migration/0.2.0.md) | The breaking change (`move`/`resize` take object patches), before/after examples, the first-party consumer audit. |
 
 ## Entry points
 
