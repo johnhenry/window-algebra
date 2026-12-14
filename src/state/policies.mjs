@@ -354,21 +354,26 @@ const limit = (win, rect, kind, ctx, requirements, editable, board) => {
   if (Object.is(first.width, rect.width) && Object.is(first.height, rect.height)) return { rect, limited: false, changedBy: {} };
   const settled = settle(first, ctx, requirements, editable, board).rect;
   const final = finite(settled.width) && finite(settled.height) ? clamp(settled) : settled;
+  // The second clamp may take back what a requirement just repaired: the requirements must still hold for what is left
+  // (a `constrain` that would repair it again is `incompatible-requirements`, a `check` that fails is `policy-violation`).
+  if (!Object.is(final.width, settled.width) || !Object.is(final.height, settled.height)) verify(final, at(ctx, board, final), requirements, editable);
   const changedBy = {};
   for (const field of ["width", "height"]) if (!Object.is(final[field], rect[field])) changedBy[field] = "size-limits";
   return { rect: final, limited: true, changedBy };
 };
 
-/** What identifies where (and whether) a window is placed, for deciding whether a command changed any floating geometry. */
-const placeKey = (state, win) => [...FIELDS.map((field) => String(win.placement?.[field])), positionedBy(state, win), win.workspace, state.workspaces[win.workspace]?.output ?? "", win.status].join("|");
+const placeKeyOf = (win) => FIELDS.map((field) => String(win.placement?.[field])).join("|");
 
-/** The ids of windows positioned by their `placement` after the command whose geometry (or way of being placed) differs from before. */
+/**
+ * The ids of windows positioned by their `placement` whose rect (x, y, width, height) differs from before, or that are new.
+ * A status, workspace, output or mode change that leaves every rect alone is not a change of geometry.
+ */
 const changedFloating = (before, after) => {
   const out = [];
   for (const [id, win] of Object.entries(after.windows)) {
     if (positionedBy(after, win) !== "placement") continue;
     const prior = Object.hasOwn(before.windows, id) ? before.windows[id] : undefined;
-    if (!prior || placeKey(before, prior) !== placeKey(after, win)) out.push(id);
+    if (!prior || FIELDS.some((field) => !Object.is(prior.placement?.[field], win.placement?.[field]))) out.push(id);
   }
   return out;
 };
@@ -408,7 +413,7 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
     for (const field of FIELDS) if (command[field] !== undefined && command[field] !== null && !(validValue(field, command[field]) || (command[field] === "center" && !isExtentField(field)))) return skipped("invalid-geometry");
     const given = command.intent ?? implicitIntent(command);
     // A cancel (or any restore) puts windows back exactly where they were: no policy is consulted.
-    if (given.phase === "cancel" || given.phase === "restore") return restoring(state, command, skipped);
+    if (given.phase === "cancel" || given.phase === "restore") return restoring(state, command, skipped, given);
     // Tiled windows are positioned by their layout.
     if (command.type !== "window/detach" && inTiledBase(state, win)) return skipped("tiled");
 
@@ -618,7 +623,7 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
         provenance[item.id] = {
           requested: frozen({ ...item.current, ...item.requested }),
           final: frozen(pick(next.windows[item.id].placement, FIELDS)),
-          changedBy: unique(Object.values(item.moved ?? {}), item.cut ? ["size-limits"] : []),
+          changedBy: unique(Object.values(item.moved ?? {})),
           askedBy: item.by,
         };
       }
@@ -630,35 +635,53 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
   };
 
   /**
-   * A cancel or restore: the primary window goes back, and so does every window in `command.restore`, as one command. No policy
-   * is consulted, so the rects may only be the ones the gesture recorded when it began (`command.gestureStart`, which the manager
-   * stamps from what it saw at the gesture's first command and overwrites on every command): anything else would be a way
-   * round the requirements, and is refused as `invalid-restore` (category invalid). `checkAll` still runs on the result.
+   * A cancel or restore: the primary window goes back, and so does every window in `command.restore`, as one command. No
+   * preference is consulted. A window the manager recorded at the gesture's start (`command.gestureStart` names the ids whose
+   * rects it substituted itself) goes back without a check: that is where it was. Any other rect (no record: the state was
+   * loaded or replaced mid-gesture, an old log, a bare pipeline) is the caller's and is judged like any other edit: every
+   * requirement's `check`/`constrain` must hold for it, and `checkAll` runs on the result, so a restore is no way round them.
    */
-  const restoring = (state, command, skipped) => {
-    const recorded = isObject(command.gestureStart) ? command.gestureStart : null;
-    const wrong = (id, rect) => {
-      const began = recorded && Object.hasOwn(recorded, id) && isObject(recorded[id]) ? recorded[id] : null;
-      if (!began) return { id, reason: recorded ? "not-in-the-gesture-start" : "no-gesture-start" };
-      for (const field of FIELDS) if (rect[field] !== undefined && !Object.is(rect[field], began[field])) return { id, field, reason: "not-the-recorded-start" };
-      return null;
-    };
-    const entries = isObject(command.restore) ? Object.entries(command.restore).filter(([id]) => id !== command.id && Object.hasOwn(state.windows, id)) : [];
-    const bad = wrong(command.id, command) ?? entries.filter(([, rect]) => isObject(rect)).map(([id, rect]) => wrong(id, pick(rect, FIELDS))).find(Boolean);
-    if (bad) return rejection(state, command, new PolicyFault("invalid-restore", "invalid", bad), undefined);
-    const out = skipped(command.intent?.phase ?? "cancel");
-    if (!isObject(command.restore) || out.events.some((event) => event.type === "command/rejected")) return out;
+  const restoring = (state, command, skipped, given) => {
+    const out = skipped(given.phase);
+    if (out.events.some((event) => event.type === "command/rejected")) return out;
+    const trusted = isObject(command.gestureStart) ? command.gestureStart : {};
     let next = out.state;
     const events = [...out.events];
     const effects = [...out.effects];
-    for (const [id, rect] of Object.entries(command.restore)) {
-      // A window that was closed during the gesture has nothing to go back to.
-      if (id === command.id || !Object.hasOwn(next.windows, id)) continue;
-      const step = isObject(rect) ? base(next, { type: "window/resize", id, ...pick(rect, FIELDS) }) : { ok: false, events: [{ type: "command/rejected", command: command.type, id, reason: "invalid-geometry", category: "invalid" }] };
-      if (!step.ok) return { state, events: step.events.map((event) => ({ ...event, detail: { ...(event.detail ?? {}), companion: id } })), effects: [], policies: out.policies };
-      next = step.state;
-      events.push(...step.events);
-      effects.push(...step.effects);
+    const restored = [];
+    if (isObject(command.restore)) {
+      for (const [id, rect] of Object.entries(command.restore)) {
+        // A window that was closed during the gesture has nothing to go back to.
+        if (id === command.id || !Object.hasOwn(next.windows, id)) continue;
+        const step = isObject(rect) ? base(next, { type: "window/resize", id, ...pick(rect, FIELDS) }) : { ok: false, events: [{ type: "command/rejected", command: command.type, id, reason: "invalid-geometry", category: "invalid" }] };
+        if (!step.ok) return { state, events: step.events.map((event) => ({ ...event, detail: { ...(event.detail ?? {}), companion: id } })), effects: [], policies: out.policies };
+        next = step.state;
+        events.push(...step.events);
+        effects.push(...step.effects);
+        restored.push(id);
+      }
+    }
+    // The caller's own rects (no record for the window) are judged; a window that did not move has nothing to judge.
+    const judged = [command.id, ...restored].filter((id) => !trusted[id] && Object.hasOwn(state.windows, id) && placeKeyOf(state.windows[id]) !== placeKeyOf(next.windows[id]));
+    const reqs = policies.filter((policy) => policy.kind === "requirement" && (policy.check || policy.constrain));
+    if (judged.length && reqs.length) {
+      try {
+        const intent = copyDeep(given);
+        const view = readonly(state);
+        const frozenCommand = copyDeep(command);
+        const board = new Map(judged.map((id) => [id, frozen(pick(next.windows[id].placement, FIELDS))]));
+        for (const id of judged) {
+          const win = state.windows[id];
+          const rect = Object.fromEntries(FIELDS.filter((field) => finite(next.windows[id].placement[field])).map((field) => [field, next.windows[id].placement[field]]));
+          const ctx = Object.freeze({ state: view, id, root: command.id, window: readonly(win), kind: kindOf(command, intent), intent, command: frozenCommand, current: frozen(pick(win.placement, FIELDS)), requested: frozen(rect) });
+          const here = at(ctx, board, rect);
+          const active = reqs.filter((policy) => !policy.applies || call(policy, "applies", here));
+          withCompanion(id === command.id ? undefined : id, () => verify(rect, here, active, Object.keys(rect)));
+        }
+      } catch (error) {
+        if (error instanceof PolicyFault) return rejection(state, command, error, out.policies);
+        throw error;
+      }
     }
     return { state: next, events, effects, edits: out.edits, policies: out.policies };
   };
@@ -674,8 +697,12 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
    */
   const jointCheck = (before, out, command) => {
     const given = out.joint;
-    const ids = new Set([...changedFloating(before, out.state), ...(given?.ids ?? [])].filter((id) => Object.hasOwn(out.state.windows, id)));
-    if (ids.size === 0) return undefined;
+    // A move/resize/detach (it has `given`) always judges; any other command only when a floating window's rect changed. A detach
+    // floats its window, which is new geometry even when the placement it starts from is the one it already had.
+    const changed = changedFloating(before, out.state);
+    if (given && command?.type === "window/detach" && !changed.includes(given.ctx.root)) changed.push(given.ctx.root);
+    if (changed.length === 0 && !given) return undefined;
+    const ids = new Set([...changed, ...(given?.ids ?? [])].filter((id) => Object.hasOwn(out.state.windows, id)));
     const root = given ? given.ctx.root : typeof command?.id === "string" && Object.hasOwn(out.state.windows, command.id) ? command.id : undefined;
     const proposal = {};
     const settled = {};
@@ -685,8 +712,9 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       const prior = Object.hasOwn(before.windows, id) ? before.windows[id] : undefined;
       settled[id] = given?.settled[id] ?? Object.freeze({ requested: placed, final: placed, changedBy: prior && prior.constraints !== out.state.windows[id].constraints ? ["size-limits"] : [] });
     }
-    const joined = { proposal: Object.freeze(proposal), settled: Object.freeze(settled) };
-    const win = root !== undefined && Object.hasOwn(before.windows, root) ? readonly(before.windows[root]) : undefined;
+    const joined = { proposal: Object.freeze(proposal), settled: Object.freeze(settled), changed: Object.freeze(changed) };
+    // A window the command created is not in the state before: `ctx.window` is then the window as created.
+    const win = root === undefined ? undefined : Object.hasOwn(before.windows, root) ? readonly(before.windows[root]) : readonly(out.state.windows[root]);
     const ctx = Object.freeze(given ? { ...given.ctx, stored: true, ...joined } : { state: readonly(before), id: root, root, ...(win ? { window: win } : {}), kind: "other", command: copyDeep(command), stored: true, ...joined });
     try {
       const active = (given?.active ?? checkers).filter((policy) => policy.checkAll && (given || !policy.applies || call(policy, "applies", ctx)));
@@ -714,7 +742,7 @@ function withCompanion(id, fn) {
   try {
     return fn();
   } catch (error) {
-    if (error instanceof PolicyFault) error.detail = { ...(error.detail ?? {}), companion: id };
+    if (id !== undefined && error instanceof PolicyFault) error.detail = { ...(error.detail ?? {}), companion: id };
     throw error;
   }
 }

@@ -82,7 +82,6 @@ export type RejectionReason =
   | "future-extension-version"
   | "limit-exceeded"
   | "invalid-window-data"
-  | "invalid-restore"
   | "disposed";
 
 /** Why `wm.load` (or `migrate`) refused a state. */

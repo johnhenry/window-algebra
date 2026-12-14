@@ -101,7 +101,8 @@ const joint: RequirementPolicy = {
     const how: SettledWindow | undefined = ctx.settled["a"];
     const by: readonly string[] | undefined = how?.changedBy;
     const other: boolean = ctx.kind === "other";
-    void [slotLinks, by, other, ctx.command];
+    const changed: readonly string[] = ctx.changed;
+    void [slotLinks, by, other, ctx.command, changed];
     return a === undefined ? true : { ok: ctx.root === "a", reason: "root", detail: { a } };
   },
   check: (rect, ctx) => ctx.proposal[ctx.id]?.x === rect.x,

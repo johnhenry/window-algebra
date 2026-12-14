@@ -188,7 +188,7 @@ describe("S4: the walk is bounded", () => {
     assert.equal(out.ok, false);
     assert.equal(out.reason, "invalid-extension-data");
     assert.equal(out.detail.reason, "too-large");
-    assert.ok(took < 100, `took ${took}ms`);
+    assert.ok(took < 1000, `took ${took}ms`); // an unbounded walk of 2^26 paths takes many seconds; the bound is loose so a loaded machine never trips it
   });
 
   test("a cycle and a too-deep value are refused with a reason", () => {
@@ -207,52 +207,39 @@ describe("S4: the walk is bounded", () => {
   });
 });
 
-describe("S5: a cancel or restore goes back only to the recorded gesture start", () => {
+describe("S5: a cancel or restore goes back to the recorded gesture start (decision of the second round: see recheck-wa8.test.mjs)", () => {
   const follow = { name: "follow", prefer: () => null, companions: (rect, ctx) => (ctx.id === "a" ? { b: { x: rect.x + 300 } } : null) };
   const cap = { name: "cap", kind: "requirement", constrain: (r, ctx) => (ctx.id === "b" && r.x > 600 ? { x: 600 } : null) };
   const intent = (phase) => ({ kind: "move", phase, source: "programmatic" });
   const make = () => createWindowManager({ history: true, state: floating(W("a", 0), W("b", 300)), policies: [follow, cap] });
 
-  test("a cancel to the gesture's own start is accepted; the same cancel to anywhere else is invalid-restore", () => {
+  test("with a record the manager substitutes the start and ignores the caller's rects, however wrong", () => {
     const wm = make();
     wm.dispatch({ type: "window/move", id: "a", x: 100, gesture: "g1", intent: intent("start") });
     wm.dispatch({ type: "window/move", id: "a", x: 200, gesture: "g1", intent: intent("update") });
-    const before = wm.state;
-    const wrong = wm.dispatch({ type: "window/move", id: "a", x: 9999, restore: { b: { x: 9999 } }, gesture: "g1", intent: intent("cancel") });
-    assert.deepEqual([wrong.ok, wrong.reason, wrong.category], [false, "invalid-restore", "invalid"]);
-    assert.equal("code" in wrong, false);
-    assert.equal(wm.state, before);
-    const wrongCompanion = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { b: { x: 9999 } }, gesture: "g1", intent: intent("cancel") });
-    assert.deepEqual([wrongCompanion.ok, wrongCompanion.reason, wrongCompanion.detail.id], [false, "invalid-restore", "b"]);
-    const right = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { b: { x: 300 } }, gesture: "g1", intent: intent("cancel") });
-    assert.equal(right.ok, true);
+    const out = wm.dispatch({ type: "window/move", id: "a", x: 9999, restore: { b: { x: 9999 } }, gesture: "g1", intent: intent("cancel") });
+    assert.equal(out.ok, true);
     assert.deepEqual([place(wm.state).x, place(wm.state, "b").x], [0, 300]);
-    assert.deepEqual(replay(wm.origin, wm.log, wm.extensions), wm.state, "the stamped start replays");
+    assert.deepEqual(replay(wm.origin, wm.log, wm.extensions), wm.state, "the substituted rects replay");
   });
 
-  test("a cancel with no recorded gesture is refused (the hole the reviewer found: x 9999 past a requirement)", () => {
-    const wm = make();
-    const out = wm.dispatch({ type: "window/move", id: "a", x: 9999, intent: intent("cancel") });
-    assert.deepEqual([out.ok, out.reason, out.category], [false, "invalid-restore", "invalid"]);
-    assert.equal(wm.dispatch({ type: "window/move", id: "a", x: 9999, gesture: "never-started", intent: intent("restore") }).reason, "invalid-restore");
-    assert.equal(place(wm.state).x, 0);
+  test("a caller cannot forge the trust: gestureStart on a dispatched command is overwritten by the manager", () => {
+    const wall = { name: "wall", kind: "requirement", check: (r) => r.x < 1000 || { ok: false, reason: "wall" } };
+    const guarded = createWindowManager({ history: true, state: floating(W("a", 0)), policies: [wall] });
+    const out = guarded.dispatch({ type: "window/move", id: "a", x: 9999, gesture: "never", gestureStart: { a: { x: 9999 } }, intent: intent("cancel") });
+    assert.deepEqual([out.ok, out.reason], [false, "policy-violation"]);
+    assert.equal(place(guarded.state).x, 0);
   });
 
-  test("a caller cannot forge the start: gestureStart on a dispatched command is overwritten by the manager's record", () => {
-    const wm = make();
-    wm.dispatch({ type: "window/move", id: "a", x: 100, gesture: "g1", intent: intent("start") });
-    const out = wm.dispatch({ type: "window/move", id: "a", x: 9999, gesture: "g1", gestureStart: { a: { x: 9999 } }, intent: intent("cancel") });
-    assert.equal(out.reason, "invalid-restore");
-    assert.equal(wm.dispatch({ type: "window/move", id: "a", x: 9999, gestureStart: { a: { x: 9999 } }, intent: intent("cancel") }).reason, "invalid-restore");
-  });
-
-  test("a restore entry for a window that was not in the gesture's start is refused; a closed window is skipped", () => {
+  test("a restore entry for a window the gesture did not record is the caller's: judged by the requirements; a closed window is skipped", () => {
     const wm = make();
     wm.dispatch({ type: "window/move", id: "a", x: 100, gesture: "g1", intent: intent("start") });
     wm.create(W("late", 700));
-    const out = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { late: { x: 1 } }, gesture: "g1", intent: intent("cancel") });
-    assert.deepEqual([out.reason, out.detail.id, out.detail.reason], ["invalid-restore", "late", "not-in-the-gesture-start"]);
-    const gone = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { ghost: { x: 1 } }, gesture: "g1", intent: intent("cancel") });
+    const out = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { late: { x: 650 } }, gesture: "g1", intent: intent("cancel") });
+    assert.equal(out.ok, true);
+    assert.equal(place(wm.state, "late").x, 650);
+    wm.dispatch({ type: "window/move", id: "a", x: 100, gesture: "g2", intent: intent("start") });
+    const gone = wm.dispatch({ type: "window/move", id: "a", x: 0, restore: { ghost: { x: 1 } }, gesture: "g2", intent: intent("cancel") });
     assert.equal(gone.ok, true);
   });
 
@@ -318,16 +305,17 @@ describe("S6 and S7: checkAll covers every geometry-changing command and says wh
     assert.deepEqual(calls, [], "no geometry changed: no checkAll");
   });
 
-  test("workspace and mode changes that change how a window is placed are judged", () => {
+  test("workspace and mode changes that change no rect are not judged", () => {
     const seen = [];
     const probe = { name: "probe", kind: "requirement", checkAll: (ctx) => (seen.push([ctx.command.type, Object.keys(ctx.proposal).join()]), true) };
     const wm = createWindowManager({ history: true, state: update(createState({ workspaces: ["main", "two"] }), W("a", 0)).state, policies: [probe] });
     wm.dispatch({ type: "window/set-mode", id: "a", mode: "tiled" });
     assert.deepEqual(seen, [], "a window that is now laid out is no longer a floating one");
     wm.dispatch({ type: "window/toggle-floating", id: "a" });
-    assert.deepEqual(seen.at(-1), ["window/toggle-floating", "a"], "floating again: placed by its placement");
     wm.dispatch({ type: "window/move-to-workspace", id: "a", workspace: "two" });
-    assert.deepEqual(seen.at(-1), ["window/move-to-workspace", "a"]);
+    assert.deepEqual(seen, [], "mode and workspace changes that change no rect are not judged (second-round decision)");
+    wm.dispatch({ type: "window/move", id: "a", x: 5 });
+    assert.deepEqual(seen.at(-1), ["window/move", "a"]);
   });
 
   test("it runs once for a batch step and a transaction step, never for a state that did not change", () => {

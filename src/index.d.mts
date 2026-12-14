@@ -983,7 +983,7 @@ export interface JointContext {
   /** The window the command names (`id`), when it exists; `undefined` for a command that names none. */
   root?: string;
   id?: string;
-  /** The root's record before the command, when it existed. */
+  /** The root's record before the command; for a command that created the window, the window as created. */
   window?: Readonly<WindowRecord>;
   /** `"move" | "resize" | "snap" | "detach"` for the geometry commands; `"other"` for any other command. */
   kind: PolicyContext["kind"] | "other";
@@ -994,6 +994,8 @@ export interface JointContext {
   proposal: Readonly<Record<string, Readonly<ProposedRect>>>;
   /** How each window in `proposal` got there. */
   settled: Readonly<Record<string, SettledWindow>>;
+  /** The ids of the floating windows whose rect (x, y, width, height) the command changed. */
+  changed: readonly string[];
   stored: true;
 }
 export type CheckVerdict = boolean | { ok: boolean; reason?: string; detail?: Record<string, unknown> };
@@ -1015,8 +1017,9 @@ export interface RequirementPolicy {
   /** Must hold for the final geometry; defaults to "`constrain` leaves it alone". */
   check?(rect: Readonly<ProposedRect>, ctx: PolicyContext): CheckVerdict;
   /**
-   * Runs once per accepted command that changed the geometry of any floating window (`window/move`, `resize`, `detach`, a
-   * cancel or restore, `set-constraints`, `create`, `set-mode`, workspace and output changes, rule-applied changes ...), last,
+   * Runs once per accepted command that changed the rect of any floating window (`window/move`, `resize`, `detach`, a
+   * cancel or restore, `set-constraints`, `create`, rule-applied changes ...; not a minimize, `move-to-workspace` or other
+   * change that moves no rect), last,
    * over the joint result as it will be stored. Failing it rejects the whole command: `policy-violation`, `detail.reason`
    * from the verdict. See `JointContext`.
    */

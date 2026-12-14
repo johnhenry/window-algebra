@@ -128,7 +128,6 @@ export const MESSAGES = Object.freeze({
   "invalid-state": "The state is malformed (detail.reason says what).",
   "limit-exceeded": "The extension-data slot would pass its limit of 64 namespaces or 2 MB.",
   "invalid-window-data": "A window's data must be plain JSON of a storable size.",
-  "invalid-restore": "A cancel or restore may only put windows back where the gesture recorded them.",
 });
 
 /** A reason: data only (`{ reason, effect, ...detail }`). */

@@ -141,16 +141,17 @@ export interface WindowMove extends CommandMeta {
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
   /**
-   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). Every
-   * rect (these and the command's own) must be the one the gesture recorded when it began, else `invalid-restore`.
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). For a
+   * window the manager recorded at the gesture's start the recorded placement replaces what is given here (and the command's
+   * own rects); for any other window the rect is judged by the requirements like any other edit.
    */
   restore?: Record<string, Partial<Placement>>;
   /**
-   * On a `cancel` or `restore` phase: where each window was when the gesture began. The manager stamps it from what it recorded
-   * at the gesture's first command (overwriting anything given), so it is in the log and a replay agrees; a bare `update`
-   * (no manager) trusts the field. Not for callers to set.
+   * On a `cancel` or `restore` phase: the windows whose rects the manager substituted from the gesture's recorded start (those
+   * need no check). The manager always overwrites it, so it is in the log and a replay agrees; a bare `update` (no manager)
+   * trusts the field. Not for callers to set.
    */
-  gestureStart?: Record<string, Partial<Placement>>;
+  gestureStart?: Record<string, boolean>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   /** Pixels or `"center"`. Under `rtl` `x` is measured from the right edge. */
@@ -165,16 +166,17 @@ export interface WindowResize extends CommandMeta {
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
   /**
-   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). Every
-   * rect (these and the command's own) must be the one the gesture recorded when it began, else `invalid-restore`.
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). For a
+   * window the manager recorded at the gesture's start the recorded placement replaces what is given here (and the command's
+   * own rects); for any other window the rect is judged by the requirements like any other edit.
    */
   restore?: Record<string, Partial<Placement>>;
   /**
-   * On a `cancel` or `restore` phase: where each window was when the gesture began. The manager stamps it from what it recorded
-   * at the gesture's first command (overwriting anything given), so it is in the log and a replay agrees; a bare `update`
-   * (no manager) trusts the field. Not for callers to set.
+   * On a `cancel` or `restore` phase: the windows whose rects the manager substituted from the gesture's recorded start (those
+   * need no check). The manager always overwrites it, so it is in the log and a replay agrees; a bare `update` (no manager)
+   * trusts the field. Not for callers to set.
    */
-  gestureStart?: Record<string, Partial<Placement>>;
+  gestureStart?: Record<string, boolean>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   width?: number;

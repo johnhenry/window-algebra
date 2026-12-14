@@ -29,6 +29,7 @@ import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 const GESTURE_PHASES_BACK = ["cancel", "restore"];
 /** How many gestures' starting placements a manager remembers (the oldest is forgotten first). */
 const MAX_GESTURE_STARTS = 64;
+const GESTURE_FIELDS = ["x", "y", "width", "height"];
 const isObjectLike = (value) => value !== null && typeof value === "object";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
@@ -580,7 +581,7 @@ export const createWindowManager = ({
    * Window references (`wm.ref(id)`) in a command's `id` and `target` become plain ids, so the log, history and any
    * serialized command stay portable. A reference owned by another manager marks the command `foreign`.
    */
-  const prepare = (input, state = getState(), record = false) => {
+  const prepare = (input, state = getState(), record = false, starts = gestureStarts) => {
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
     // With policies that hang companions off an edit, every geometry command is logged with the depth it ran at, so a replay
     // under another configured `companionDepth` follows the log (a command that already names a depth keeps it).
@@ -621,17 +622,40 @@ export const createWindowManager = ({
       command = { ...command, ...(copy.ok ? { data: copy.value } : {}) };
       if (!copy.ok) refusedCommands.set(command, { reason: "invalid-window-data", detail: { id: typeof command.id === "string" ? command.id : undefined, ...copy.problem } });
     }
-    // A cancel or restore goes back only to where the gesture began: the start this manager recorded (or none) is stamped over
-    // whatever the caller sent, so it is what the log replays with.
+    // A cancel or restore of a gesture this manager recorded is executed AS "go back to where it began": the recorded placements
+    // (non-numeric values such as "center" included) replace the caller's rects, and `gestureStart` (overwriting anything the caller
+    // sent) names the windows that were substituted, so the pipeline knows those need no check and a replay agrees. Without a record
+    // (state loaded or replaced mid-gesture, an old log, a bare cancel) the caller's rects stay and are judged like any other edit.
     if (GESTURE_PHASES_BACK.includes(command.intent?.phase) && PIPELINE_COMMANDS.includes(command.type)) {
-      const begun = command.gesture != null ? gestureStarts.get(command.gesture) : undefined;
+      const begun = command.gesture != null ? starts.get(command.gesture) : undefined;
       const { gestureStart: _caller, ...bare } = command;
-      command = begun ? { ...bare, gestureStart: Object.fromEntries([command.id, ...Object.keys(isObjectLike(command.restore) ? command.restore : {})].filter((id) => Object.hasOwn(begun, id)).map((id) => [id, begun[id]])) } : bare;
+      command = bare;
+      if (begun) {
+        const back = (rect) => Object.fromEntries(GESTURE_FIELDS.filter((field) => rect[field] !== undefined).map((field) => [field, rect[field]]));
+        const next = { ...command };
+        const started = {};
+        if (Object.hasOwn(begun, command.id)) {
+          for (const field of GESTURE_FIELDS) delete next[field];
+          Object.assign(next, back(begun[command.id]));
+          started[command.id] = true;
+        }
+        if (isObjectLike(command.restore)) {
+          const restore = {};
+          for (const [id, rect] of Object.entries(command.restore)) {
+            if (Object.hasOwn(begun, id)) {
+              restore[id] = back(begun[id]);
+              started[id] = true;
+            } else restore[id] = rect;
+          }
+          next.restore = restore;
+        }
+        command = Object.keys(started).length ? { ...next, gestureStart: started } : next;
+      }
     } else if (command.gesture != null && PIPELINE_COMMANDS.includes(command.type) && record) {
-      if (!gestureStarts.has(command.gesture) || command.intent?.phase === "start") {
-        gestureStarts.delete(command.gesture);
-        gestureStarts.set(command.gesture, Object.fromEntries(Object.entries(state.windows).map(([id, win]) => [id, Object.freeze({ ...win.placement })])));
-        if (gestureStarts.size > MAX_GESTURE_STARTS) gestureStarts.delete(gestureStarts.keys().next().value);
+      if (!starts.has(command.gesture) || command.intent?.phase === "start") {
+        starts.delete(command.gesture);
+        starts.set(command.gesture, Object.fromEntries(Object.entries(state.windows).map(([id, win]) => [id, Object.freeze({ ...win.placement })])));
+        if (starts.size > MAX_GESTURE_STARTS) starts.delete(starts.keys().next().value);
       }
     }
     if (foreign) foreignCommands.add(command);
@@ -794,7 +818,9 @@ export const createWindowManager = ({
     const stagedDispatch = (input, extra) => {
       open();
       if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
-      const out = stage.apply(prepare(input, stage.state, true).command);
+      const prepared = prepare(input, stage.state, true, stage.starts).command;
+      const out = stage.apply(prepared);
+      if (out.ok && prepared?.gesture != null && GESTURE_PHASES_BACK.includes(prepared.intent?.phase)) stage.starts.delete(prepared.gesture);
       noteRules(out.state);
       return out;
     };
@@ -849,6 +875,8 @@ export const createWindowManager = ({
     const options = checkOptions(given, commit);
     const base = options.state ?? getState();
     const stage = createStaging(base, (state, command) => evaluatePrepared(command, state), { context: options.context });
+    // A staged run records gesture starts on its own copy; a committed transaction hands it back, a simulation drops it.
+    stage.starts = new Map(gestureStarts);
     let open = true;
     const view = stagedManager(stage, () => open);
     staging = stage;
@@ -866,6 +894,10 @@ export const createWindowManager = ({
       stagedView = null;
     }
     if (!commit) return out;
+    if (out.ok) {
+      gestureStarts.clear();
+      for (const [token, begun] of stage.starts) gestureStarts.set(token, begun);
+    }
     return commitStaged(out, stage, options.name);
   };
 
@@ -1049,7 +1081,9 @@ export const createWindowManager = ({
   const supersede = () => {
     edits.closeAll("superseded");
     lastGeometry.clear();
-    gestureStarts.clear();
+    // A gesture in flight is no longer known to have begun anywhere: its record is marked lost (not dropped, or the next command
+    // with its token would record the present as the start).
+    for (const token of gestureStarts.keys()) gestureStarts.set(token, null);
   };
 
   const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, settle: settleRun, ended: (token) => runs.delete(token) });

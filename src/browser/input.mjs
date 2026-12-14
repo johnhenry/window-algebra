@@ -1112,11 +1112,13 @@ export const attachInput = (options) => {
       return;
     }
     // Across workspaces the window keeps its place; into the layout it keeps its floating size.
-    if (drop.type === "workspace") send(putBackCommand(session, "restore"));
+    const restored = drop.type === "workspace";
+    if (restored) send(putBackCommand(session, "restore"));
     for (const command of commands) {
-      // A refused snap or drop leaves the window where the last move put it: put it back, companions included.
+      // A refused snap or drop leaves the window where the last move put it: put it back, companions included
+      // (a workspace drop has already put everything back, and a second put-back would only repeat it).
       if (send({ ...command, gesture: session.token })?.ok === false) {
-        send(putBackCommand(session));
+        if (!restored) send(putBackCommand(session));
         break;
       }
     }
