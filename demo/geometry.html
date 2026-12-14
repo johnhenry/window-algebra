@@ -169,6 +169,29 @@
           <pre class="code" id="policy-report" tabindex="0" role="region" aria-label="Last geometry policy report"></pre>
         </section>
         <section>
+          <h2>Edit session and explain <span class="spacer"></span><span class="chip" id="edit-chip"></span></h2>
+          <div class="row">
+            <select id="edit-kind" aria-label="session kind"><option>resize</option><option>move</option></select>
+            <label class="inline"><input type="checkbox" id="edit-aspect" /> keep aspect</label>
+            <label class="inline"><input type="checkbox" id="edit-center" /> from center</label>
+            <label class="inline"><input type="checkbox" id="edit-bypass" /> bypass snapping</label>
+          </div>
+          <div class="row">
+            <button class="btn small" id="edit-grip" style="touch-action: none; cursor: nwse-resize" title="a custom control: drag it, press Escape to cancel">drag me: edit "notes"</button>
+            <button class="btn small" id="edit-begin">begin</button>
+            <button class="btn small" id="edit-update">update +20, +10</button>
+            <button class="btn small" id="edit-commit">commit</button>
+            <button class="btn small" id="edit-cancel">cancel</button>
+          </div>
+          <div class="row">
+            <button class="btn small" id="explain-notes">explain notes</button>
+            <button class="btn small" id="explain-detach">why can't I detach notes?</button>
+            <button class="btn small" id="chain-run" title="a headless manager: a drags b drags c drags d">companion chain (depth 3)</button>
+          </div>
+          <div class="note"><code>wm.beginEdit("notes", options)</code> gives a custom control a pointer drag's behaviour: <code>update({ dx, dy })</code> with the grip's pointer travel, <code>commit()</code> on release (one undo step named "Edit notes"), <code>cancel()</code> on Escape or a lost pointer capture. With the grid and bounds switched on above, every update goes through them (and bypassing snapping skips only the grid). <code>wm.explain</code> and <code>wm.explainCommand</code> say why, in coded reasons, without dispatching anything.</div>
+          <pre class="code" id="edit-report" tabindex="0" role="region" aria-label="Edit session and explanation report"></pre>
+        </section>
+        <section>
           <h2>Geometry & input primitives</h2>
           <div class="row">
             <button class="btn small" id="sim-drag" title="createDrag/updateDrag along a synthetic path">Simulate drag</button>
@@ -244,6 +267,7 @@
       ];
       const wm = createWindowManager({
         policies,
+        history: true,
         state: createState({ layout: { type: "master-stack", ratio: 0.5 }, config: { gap: 8, inset: 8 } }),
         renderer: { commit: (tree) => (commits++, renderer.commit(tree)), measure: () => renderer.measure() },
         schedule: createFrameScheduler(),
@@ -399,6 +423,79 @@
         fillTargets();
         fillFields();
       });
+
+      // Edit sessions (#30) and explanations (#28): a custom control driven by wm.beginEdit, and wm.explain / explainCommand.
+      let session = null;
+      let travel = 0;
+      const editReport = (value) => ($("#edit-report").textContent = JSON.stringify(value, null, 1));
+      const editModifiers = () => ({ aspect: $("#edit-kind").value === "resize" && $("#edit-aspect").checked, center: $("#edit-kind").value === "resize" && $("#edit-center").checked, bypass: $("#edit-bypass").checked });
+      const beginSession = () => {
+        session?.dispose();
+        const kind = $("#edit-kind").value;
+        session = wm.beginEdit("notes", { kind, ...(kind === "resize" ? { edge: "se" } : {}), label: "Edit notes", source: "mouse", ...editModifiers() });
+        travel = 0;
+        $("#edit-chip").textContent = session.ok ? `${kind} session open` : `refused: ${session.reason}`;
+        return session;
+      };
+      const sessionDone = (out, how) => {
+        $("#edit-chip").textContent = `${how}${out.ok ? "" : ` refused: ${out.reason}`}`;
+        editReport({ [how]: { ok: out.ok, outcome: out.outcome, reason: out.reason, summary: out.summary, policies: out.policies && { effective: out.policies.effective, suppressed: out.policies.suppressed } }, undoLabel: wm.undoLabel });
+      };
+      $("#edit-begin").onclick = beginSession;
+      $("#edit-update").onclick = () => {
+        if (!session?.open) beginSession();
+        travel += 1;
+        const out = session.update({ dx: 20 * travel, dy: 10 * travel }, editModifiers());
+        $("#edit-chip").textContent = `update ${travel}: ${out.outcome}`;
+        editReport({ proposal: out.proposal, outcome: out.outcome, edits: out.edits, reason: out.reason });
+      };
+      $("#edit-commit").onclick = () => session && sessionDone(session.commit(), "commit");
+      $("#edit-cancel").onclick = () => session && sessionDone(session.cancel(), "cancel");
+      // The grip is the custom control: pointer capture, Escape and a lost capture all end the session the right way.
+      const grip = $("#edit-grip");
+      let pointerStart = null;
+      grip.addEventListener("pointerdown", (event) => {
+        grip.setPointerCapture(event.pointerId);
+        grip.dataset.pointer = String(event.pointerId);
+        pointerStart = { x: event.clientX, y: event.clientY };
+        beginSession();
+      });
+      grip.addEventListener("pointermove", (event) => {
+        if (!pointerStart || !session?.open) return;
+        const out = session.update({ dx: event.clientX - pointerStart.x, dy: event.clientY - pointerStart.y }, { ...editModifiers(), aspect: editModifiers().aspect || event.shiftKey });
+        $("#edit-chip").textContent = `dragging: ${out.outcome}`;
+      });
+      grip.addEventListener("pointerup", () => {
+        if (pointerStart && session?.open) sessionDone(session.commit(), "commit");
+        pointerStart = null;
+      });
+      grip.addEventListener("lostpointercapture", () => {
+        if (pointerStart && session?.open) sessionDone(session.cancel(), "cancel (lost pointer capture)");
+        pointerStart = null;
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && session?.open) {
+          sessionDone(session.cancel(), "cancel (Escape)");
+          pointerStart = null;
+        }
+      });
+      $("#explain-notes").onclick = () => {
+        const out = wm.explain("notes");
+        editReport({ geometry: { limited: out.geometry.limited, reasons: out.geometry.reasons.map((r) => r.code) }, visibility: out.visibility.reasons.map((r) => r.code), focus: out.focus.reasons.map((r) => r.code), mode: out.mode.reasons.map((r) => r.code), measured: wm.inspect("notes").geometry.measured });
+      };
+      // Companions of companions (#37): a headless manager where moving "a" drags b, which drags c, which drags d.
+      $("#chain-run").onclick = () => {
+        const next = { a: "b", b: "c", c: "d" };
+        const chain = { name: "chain", prefer: () => null, companions: (r, ctx) => (next[ctx.id] ? { [next[ctx.id]]: { x: r.x + 110, y: r.y } } : null) };
+        const desk = createWindowManager({ state: createState({ layout: { type: "floating" } }), policies: [chain], companionDepth: 3 });
+        ["a", "b", "c", "d"].forEach((id, i) => desk.create({ id, mode: "floating", placement: { x: 10 + i * 110, y: 20, width: 100, height: 60 } }));
+        const out = desk.move("a", { x: 50 });
+        editReport({ outcome: out.outcome, x: Object.fromEntries(Object.values(desk.state.windows).map((w) => [w.id, w.placement.x])), hops: out.policies.hops });
+      };
+      $("#explain-detach").onclick = () => {
+        const out = wm.explainCommand({ type: "window/detach", id: "notes" });
+        editReport({ available: out.available, reason: out.reason, because: out.because.map((r) => `${r.code}: ${r.message}`), context: out.context.map((r) => r.code) });
+      };
 
       $("#request").onclick = () => {
         const id = target.value;

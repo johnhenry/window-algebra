@@ -22,6 +22,7 @@ import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { createGeometryPipeline } from "./state/policies.mjs";
 import { createEditSessions } from "./edit-session.mjs";
+import { inspectWindow, explainWindow, explainResult } from "./state/explain.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
@@ -226,6 +227,8 @@ export const createWindowManager = ({
   // (and puts back `redoBase`, the state before them), so the snapshots in
   // `history.future` stay the states the log replays to.
   let entries = [];
+  // The last geometry request seen for each window (what `inspect` reports as `requested`): `{ command, fields, outcome, edits, policies }`.
+  const lastGeometry = new Map();
   // The history label of a gesture (an edit session's `label`), by its token; read when the gesture's step is recorded.
   const gestureLabels = new Map();
   let undone = [];
@@ -328,6 +331,16 @@ export const createWindowManager = ({
       : { ok: true, outcome: "unchanged", state: stateOf(), events: [], effects: [], edits: [] };
   };
 
+  const foreignRejection = () => ({ ok: false, outcome: "rejected", reason: "foreign-reference", category: failureCategory("foreign-reference") });
+  /** What a manager adds to an inspection: the renderer's measurement (fresh or stale), the last request and the registered policies. */
+  const explainContext = (id, { output, stage } = {}) => ({
+    measured: output === undefined ? api.measure() : api.measureOutput(output),
+    stale: committed < requested,
+    stage,
+    last: lastGeometry.get(id),
+    policies: pipeline.describe(),
+  });
+
   /** Derived presentation tree and compiled render tree, for an output (default: the focused one). */
   const present = (state = getState(), { output } = {}) => {
     const tree = derive(state, { layouts, modifiers, output });
@@ -369,6 +382,7 @@ export const createWindowManager = ({
   const notify = (events, command) => {
     if (disposed) return;
     edits.noteEvents(events);
+    for (const event of events) if (event.type === "window/closed") lastGeometry.delete(event.id);
     // A copy: an observation added by a listener starts with the next notification; one removed (or disposed)
     // before its turn is skipped.
     for (const sub of [...subs]) if (subs.has(sub)) sub.notify(events, command);
@@ -599,10 +613,36 @@ export const createWindowManager = ({
     return evaluate(input, second === undefined ? getState() : second, third).out;
   };
 
+  const GEOMETRY_COMMANDS = ["window/move", "window/resize", "window/detach"];
+  /** Remember what a geometry command asked for and got, for `inspect` / `explain` (a companion's entry says which window moved it). */
+  const noteGeometry = (command, out) => {
+    if (!GEOMETRY_COMMANDS.includes(command?.type) || typeof command.id !== "string") return;
+    const fields = {};
+    for (const field of ["x", "y", "width", "height"]) if (command[field] !== undefined) fields[field] = command[field];
+    const made = out.edits ?? [];
+    lastGeometry.set(command.id, {
+      command: command.type,
+      fields,
+      outcome: out.outcome,
+      ...(out.ok ? {} : { reason: out.reason, category: out.category }),
+      edits: made.filter((entry) => entry.id === command.id),
+      ...(out.policies === undefined ? {} : { policies: out.policies }),
+    });
+    for (const entry of made) {
+      if (entry.id === command.id) continue;
+      const earlier = lastGeometry.get(entry.id);
+      const mine = earlier?.via === command.id && earlier.sequence === made ? earlier : { command: command.type, fields: {}, outcome: out.outcome, edits: [], via: command.id, sequence: made };
+      mine.fields[entry.field] = entry.requested;
+      mine.edits.push(entry);
+      lastGeometry.set(entry.id, mine);
+    }
+  };
+
   const dispatch = (input, options) => {
     guard("dispatch");
     if (disposed) return reject(getState(), input, "disposed", options);
     const { command, out } = evaluate(input, getState(), options);
+    noteGeometry(command, out);
     const prior = getState();
     if (out.state !== getState()) {
       const last = entries[entries.length - 1];
@@ -760,6 +800,7 @@ export const createWindowManager = ({
       return out;
     }
     if (out.steps.length === 0) return out;
+    for (const step of out.steps) noteGeometry(step.command, step);
     const commands = stage.changed;
     const prior = getState();
     if (out.state !== prior) {
@@ -868,7 +909,7 @@ export const createWindowManager = ({
     let moved = 0;
     while (moved < steps && stepOnce(fn, direction)) moved += 1;
     if (moved === 0) return before;
-    edits.closeAll("superseded");
+    supersede();
     if (getState() !== before) {
       render();
       notify([{ type: "history/changed" }, ...focusChange(before, getState())], null);
@@ -893,6 +934,12 @@ export const createWindowManager = ({
     }
     entries.pop();
     return true;
+  };
+
+  /** The state was replaced wholesale (undo, redo, load, reset): open edit sessions end and remembered requests no longer describe it. */
+  const supersede = () => {
+    edits.closeAll("superseded");
+    lastGeometry.clear();
   };
 
   const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, forget: forgetRun });
@@ -1093,6 +1140,30 @@ export const createWindowManager = ({
     },
 
     /**
+     * Everything known about one window: requested vs accepted vs measured geometry (a stale or missing measurement is
+     * said so), size limits and their sources, visibility, focus, blocking, matching rules and the policies of the last
+     * edit. Pure data; the renderer's `measure()` is the only thing read at the edge. `{ output, stage }` as `rect`.
+     */
+    inspect(target, options = {}) {
+      const t = resolveTarget(target);
+      if (t.foreign) return foreignRejection();
+      return inspectWindow(getState(), t.id, explainContext(t.id, options));
+    },
+    /**
+     * Why a window is where it is, shown, focusable and positioned as it is, as coded reasons per topic (`geometry`,
+     * `visibility`, `focus`, `mode`, `rules`; `{ topic }` asks for one). Nothing is guessed.
+     */
+    explain(target, options = {}) {
+      const t = resolveTarget(target);
+      if (t.foreign) return foreignRejection();
+      return explainWindow(getState(), t.id, { ...explainContext(t.id, options), ...(options.topic === undefined ? {} : { topic: options.topic }) });
+    },
+    /** A dry run of a command and why it is (not) available, before dispatching it: `{ ok, dryRun, available, reason?, because, context }`. */
+    explainCommand(input) {
+      const { command, out } = evaluate(input, getState());
+      return explainResult(getState(), command, out);
+    },
+    /**
      * Step back; `{ where(commands) }` goes back through the latest step whose commands satisfy it,
      * undoing any steps after it (so a host can undo layout changes only).
      */
@@ -1228,7 +1299,7 @@ export const createWindowManager = ({
       const moved = before !== baseline && !same(before, baseline);
       const forgets = mode === "clear" && (history.past.length > 0 || history.future.length > 0 || entries.length > 1 || undone.length > 0 || (entries.length === 1 && entries[0].load === undefined));
       if (!moved && !forgets) return { ok: true, outcome: "unchanged", state: before, events: [], effects: [], edits: [] };
-      edits.closeAll("superseded");
+      supersede();
       if (mode === "clear") {
         history = createHistory(baseline, { limit: historyLimit });
         entries = [{ load: baseline }];
@@ -1266,7 +1337,7 @@ export const createWindowManager = ({
     const before = getState();
     // Continuous rule policies are brought in step first, so a restored state is consistent the moment it is installed.
     const { state: next, events: policyEvents, effects: policyEffects } = settlePolicies(given, policyRunner(extensions));
-    edits.closeAll("superseded");
+    supersede();
     noteRules(next);
     history = historyOn ? record(history, next) : { ...history, present: next };
     entries.push({ load: next });
