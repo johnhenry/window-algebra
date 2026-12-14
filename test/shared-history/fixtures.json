@@ -1,0 +1,743 @@
+{
+ "_vendoredFrom": "Vendored from johnhenry/constrain tooling/history-fixtures at commit bfaac8063ca9a754955f4fa74b220ef91c18de9f. Do not edit; run scripts/sync-shared-history.mjs.",
+ "format": "shared-history-fixtures",
+ "version": 1,
+ "about": "Behaviour fixtures for undo history, written against an abstract model of named numeric cells so that any library whose history groups edits can run them. An adapter maps each op onto the library (see runner.mjs). `expect` holds what every adapter must observe after a step; `expect.constrain` and `expect.windowAlgebra` override it where the two libraries deliberately differ, and `why` says why. `needs` lists the capabilities an adapter must declare; a missing one reports not-applicable, never a silent pass.",
+ "cells": "Every fixture starts with cells a and b at 0 unless `setup.cells` says otherwise. `depth` is how many undo steps are available and `redoDepth` how many redo steps.",
+ "fixtures": [
+  {
+   "id": "plain-edits-are-steps",
+   "title": "Each accepted edit is one undo step and undo and redo move one step",
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 5,
+     "expect": {
+      "values": {
+       "a": 5,
+       "b": 0
+      },
+      "depth": 1,
+      "redoDepth": 0,
+      "canUndo": true,
+      "canRedo": false,
+      "ok": true
+     }
+    },
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 7,
+     "expect": {
+      "values": {
+       "a": 5,
+       "b": 7
+      },
+      "depth": 2
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "values": {
+       "a": 5,
+       "b": 0
+      },
+      "depth": 1,
+      "redoDepth": 1,
+      "canRedo": true
+     }
+    },
+    {
+     "op": "redo",
+     "expect": {
+      "values": {
+       "a": 5,
+       "b": 7
+      },
+      "depth": 2,
+      "redoDepth": 0
+     }
+    },
+    {
+     "op": "undo",
+     "count": 2,
+     "expect": {
+      "values": {
+       "a": 0,
+       "b": 0
+      },
+      "depth": 0,
+      "canUndo": false,
+      "redoDepth": 2
+     }
+    }
+   ]
+  },
+  {
+   "id": "unchanged-and-rejected-edits-are-not-steps",
+   "title": "An edit that changes nothing, and one that is refused, leave no step",
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 0,
+     "expect": {
+      "depth": 0,
+      "ok": true,
+      "outcome": "unchanged"
+     }
+    },
+    {
+     "op": "set",
+     "cell": "ghost",
+     "value": 1,
+     "expect": {
+      "depth": 0,
+      "ok": false,
+      "outcome": "rejected",
+      "category": "missing",
+      "values": {
+       "a": 0,
+       "b": 0
+      },
+      "constrain": {
+       "reason": "unknown-target"
+      },
+      "windowAlgebra": {
+       "reason": "unknown-window"
+      }
+     }
+    }
+   ],
+   "why": "The category (missing) is the shared contract; the reason names the thing that is missing in each domain: a target for Constrain, a window for Window Algebra."
+  },
+  {
+   "id": "named-batch-is-one-step",
+   "title": "A named batch applies together, is one undo step and carries its name as the label",
+   "setup": {},
+   "steps": [
+    {
+     "op": "batch",
+     "name": "Move pair",
+     "sets": {
+      "a": 10,
+      "b": 20
+     },
+     "expect": {
+      "values": {
+       "a": 10,
+       "b": 20
+      },
+      "depth": 1,
+      "undoLabel": "Move pair",
+      "ok": true
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "values": {
+       "a": 0,
+       "b": 0
+      },
+      "depth": 0,
+      "redoDepth": 1
+     }
+    },
+    {
+     "op": "redo",
+     "expect": {
+      "values": {
+       "a": 10,
+       "b": 20
+      },
+      "depth": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "unnamed-edit-label",
+   "title": "What an edit without a name is called in the undo label",
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 5,
+     "expect": {
+      "undoLabel": null,
+      "constrain": {
+       "undoLabel": null
+      },
+      "windowAlgebra": {
+       "undoLabel": "Move window"
+      }
+     }
+    }
+   ],
+   "why": "Constrain labels only what the caller named; a plain edit has no label and a host derives one from the step's kind and paths. Window Algebra has a command catalog that titles every command, so it always has one. The label vocabulary is domain data and stays domain-specific."
+  },
+  {
+   "id": "failed-batch-rolls-back",
+   "title": "A batch with a refused step changes nothing: values, history and redo are as before",
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1,
+     "expect": {
+      "depth": 1
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "redoDepth": 1
+     }
+    },
+    {
+     "op": "failedBatch",
+     "sets": {
+      "a": 7,
+      "b": 8
+     },
+     "expect": {
+      "ok": false,
+      "outcome": "rejected",
+      "category": "missing",
+      "values": {
+       "a": 0,
+       "b": 0
+      },
+      "depth": 0,
+      "redoDepth": 1,
+      "constrain": {
+       "reason": "unknown-target"
+      },
+      "windowAlgebra": {
+       "reason": "unknown-window"
+      }
+     }
+    }
+   ],
+   "why": "The refused step is an edit of a cell that does not exist: the category (missing) is shared, the reason is each domain's word for it."
+  },
+  {
+   "id": "gesture-coalesces",
+   "title": "A gesture of many updates is one step and one undo restores the start",
+   "needs": [
+    "gesture"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1,
+     "expect": {
+      "depth": 1
+     }
+    },
+    {
+     "op": "gesture",
+     "cell": "a",
+     "values": [
+      10,
+      20,
+      30,
+      40
+     ],
+     "end": "commit",
+     "expect": {
+      "values": {
+       "a": 40
+      },
+      "depth": 2
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "values": {
+       "a": 1
+      },
+      "depth": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "gesture-cancel",
+   "title": "A cancelled gesture restores the start and leaves no step",
+   "needs": [
+    "gestureCancel"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1,
+     "expect": {
+      "depth": 1
+     }
+    },
+    {
+     "op": "gesture",
+     "cell": "a",
+     "values": [
+      10,
+      20,
+      30
+     ],
+     "end": "cancel",
+     "expect": {
+      "values": {
+       "a": 1
+      },
+      "depth": 1,
+      "redoDepth": 0
+     }
+    }
+   ],
+   "why": "Window Algebra applies every command of a drag as it arrives and groups them by a token; there is no staged gesture to abandon, so a host undoes the step instead. Constrain stages a gesture and discards it."
+  },
+  {
+   "id": "undo-where",
+   "title": "A filtered undo goes back through the nearest matching step and takes the steps on the way",
+   "needs": [
+    "where"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 2
+    },
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 3
+    },
+    {
+     "op": "undoWhere",
+     "cell": "a",
+     "expect": {
+      "values": {
+       "a": 0,
+       "b": 0
+      },
+      "depth": 0,
+      "redoDepth": 3
+     }
+    },
+    {
+     "op": "redo",
+     "expect": {
+      "values": {
+       "a": 1,
+       "b": 0
+      },
+      "depth": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "undo-where-without-a-match",
+   "title": "A filtered undo with no match changes nothing",
+   "needs": [
+    "where"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 2
+    },
+    {
+     "op": "undoWhere",
+     "cell": "a",
+     "expect": {
+      "values": {
+       "a": 0,
+       "b": 2
+      },
+      "depth": 1,
+      "redoDepth": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "bounded-history",
+   "title": "History keeps the newest steps up to its limit",
+   "setup": {
+    "limit": 3
+   },
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 2
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 3
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 4,
+     "expect": {
+      "depth": 3
+     }
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 5,
+     "expect": {
+      "depth": 3,
+      "values": {
+       "a": 5
+      }
+     }
+    },
+    {
+     "op": "undo",
+     "count": 5,
+     "expect": {
+      "values": {
+       "a": 2
+      },
+      "depth": 0,
+      "canUndo": false
+     }
+    }
+   ]
+  },
+  {
+   "id": "branching-clears-redo",
+   "title": "A new edit after an undo discards the redo steps",
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 2
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "redoDepth": 1,
+      "canRedo": true
+     }
+    },
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 9,
+     "expect": {
+      "redoDepth": 0,
+      "canRedo": false,
+      "values": {
+       "a": 1,
+       "b": 9
+      },
+      "depth": 2
+     }
+    },
+    {
+     "op": "redo",
+     "expect": {
+      "values": {
+       "a": 1,
+       "b": 9
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "save-points",
+   "title": "A save point makes the model clean; any later difference makes it dirty and undoing back to it makes it clean again",
+   "needs": [
+    "savePoints"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1,
+     "expect": {
+      "dirty": true
+     }
+    },
+    {
+     "op": "save",
+     "expect": {
+      "dirty": false
+     }
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 2,
+     "expect": {
+      "dirty": true
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "dirty": false
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "dirty": true
+     }
+    }
+   ],
+   "why": "Window Algebra has no save point: a host compares the state with the one it saved, which is cheap because states are immutable and compare by reference. Constrain keeps a captured state and compares within solver tolerance."
+  },
+  {
+   "id": "replay-matches",
+   "title": "The edits that produced the state replay, from the origin, to the same state, through undo, redo and branching",
+   "needs": [
+    "replay"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "batch",
+     "name": "pair",
+     "sets": {
+      "a": 2,
+      "b": 3
+     }
+    },
+    {
+     "op": "undo"
+    },
+    {
+     "op": "set",
+     "cell": "b",
+     "value": 8
+    },
+    {
+     "op": "undo"
+    },
+    {
+     "op": "redo",
+     "expect": {
+      "values": {
+       "a": 1,
+       "b": 8
+      }
+     }
+    },
+    {
+     "op": "replay",
+     "expect": {
+      "replayMatches": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "restore-a-saved-state",
+   "title": "Restoring a saved state brings its values back",
+   "needs": [
+    "restore"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 4
+    },
+    {
+     "op": "snapshot",
+     "as": "saved"
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 9,
+     "expect": {
+      "values": {
+       "a": 9
+      }
+     }
+    },
+    {
+     "op": "restore",
+     "from": "saved",
+     "expect": {
+      "values": {
+       "a": 4
+      },
+      "ok": true,
+      "canUndo": true,
+      "constrain": {
+       "canUndo": false
+      },
+      "windowAlgebra": {
+       "canUndo": true
+      }
+     }
+    }
+   ],
+   "why": "Constrain restores into a new model, so its history starts empty and the model you had is untouched. Window Algebra's restoreState replaces the state of the same manager and is itself one undo step, so a restore can be taken back."
+  },
+  {
+   "id": "restore-refuses-bad-data",
+   "title": "Restoring unreadable or newer data is refused and the current state is untouched",
+   "needs": [
+    "restore"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 4
+    },
+    {
+     "op": "restoreBad",
+     "expect": {
+      "ok": false,
+      "category": "invalid",
+      "values": {
+       "a": 4
+      },
+      "depth": 1,
+      "constrain": {
+       "reason": "unknown-kind"
+      },
+      "windowAlgebra": {
+       "reason": "invalid-json"
+      }
+     }
+    }
+   ],
+   "why": "The bad data is not a snapshot: the category (invalid) is shared. Constrain reads an object and finds no model kind in it; Window Algebra is handed text and cannot parse it as JSON."
+  },
+  {
+   "id": "open-gesture-released-by-disposal",
+   "title": "Releasing an open gesture discards its updates and leaves no step",
+   "needs": [
+    "disposeGesture"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "openGesture",
+     "cell": "a",
+     "values": [
+      10,
+      20
+     ]
+    },
+    {
+     "op": "dispose",
+     "expect": {
+      "values": {
+       "a": 1
+      },
+      "depth": 1
+     }
+    }
+   ],
+   "why": "Only Constrain stages a gesture, so only its gesture handle has a disposal that undoes work."
+  },
+  {
+   "id": "disposed-manager-only-reads",
+   "title": "After disposal the history cannot change: mutations are refused and undo does nothing",
+   "needs": [
+    "disposeModel"
+   ],
+   "setup": {},
+   "steps": [
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 1
+    },
+    {
+     "op": "dispose",
+     "expect": {
+      "values": {
+       "a": 1
+      },
+      "depth": 1
+     }
+    },
+    {
+     "op": "set",
+     "cell": "a",
+     "value": 2,
+     "expect": {
+      "ok": false,
+      "outcome": "rejected",
+      "category": "conflict",
+      "reason": "disposed",
+      "values": {
+       "a": 1
+      },
+      "depth": 1
+     }
+    },
+    {
+     "op": "undo",
+     "expect": {
+      "values": {
+       "a": 1
+      },
+      "depth": 1
+     }
+    }
+   ],
+   "why": "Window Algebra's manager owns mounted resources and has a disposal that freezes it. A Constrain model owns nothing that needs releasing (watchers and recorders have their own disposal), so it has no such state."
+  }
+ ]
+}
