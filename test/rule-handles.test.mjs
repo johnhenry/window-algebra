@@ -162,6 +162,22 @@ describe("priority, ties and creation-time defaults (#27)", () => {
     assert.equal(again.windows["t-1"].policy, undefined);
   });
 
+  test("duplicate selectors are two rules: both match, both are effective, priority and order decide, each has its own handle", () => {
+    const wm = createWindowManager({ history: true });
+    const a = wm.addRule({ match: { idPrefix: "t-" }, set: { layer: "top" } }).handle;
+    const b = wm.addRule({ match: { idPrefix: "t-" }, set: { layer: "modal" } }).handle;
+    assert.notEqual(a, b);
+    wm.create({ id: "t-1" });
+    assert.equal(wm.getState().windows["t-1"].layer, "modal", "equal priority: the later rule wins");
+    assert.deepEqual(wm.rulesFor("t-1").effective.map((r) => r.id), [a.id, b.id]);
+    a.replace({ match: { idPrefix: "t-" }, set: { layer: "top" }, priority: 1 });
+    wm.create({ id: "t-2" });
+    assert.equal(wm.getState().windows["t-2"].layer, "top", "the higher priority wins whatever its place");
+    b.disable();
+    assert.deepEqual(wm.rulesFor("t-2").matching.map((r) => r.id), [a.id, b.id]);
+    assert.deepEqual(wm.rulesFor("t-2").effective.map((r) => r.id), [a.id]);
+  });
+
   test("explicit create fields still beat every rule; created event lists the rule ids", () => {
     const state = run(createState(), { type: "rules/set", rules: [{ id: "r", set: { layer: "top" } }] });
     const out = update(state, { type: "window/create", id: "a", layer: "system" });
