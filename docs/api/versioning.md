@@ -18,7 +18,7 @@ Every state carries a `version`, and a state saved by one build can be loaded by
 | --- | --- |
 | `STATE_VERSION` | The current shape version: `4`. `createState()` stamps it. |
 | `migrate(state)` | Upgrades `state` to `STATE_VERSION`. **Never throws.** |
-| `MIGRATIONS` | The registry of step functions, keyed by the version they upgrade **from**: `MIGRATIONS[n](state) → state at n + 1`. |
+| `MIGRATIONS` | The registry of step functions, keyed by the version they upgrade **from**: `MIGRATIONS[n]` takes a state at version `n` and returns one at `n + 1`. |
 
 `migrate` returns:
 

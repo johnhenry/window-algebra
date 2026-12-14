@@ -6,7 +6,7 @@ Additive (ships as 0.3.1). The version is not bumped here; the release PR does t
 
 ### Added
 
-- **`history/checkpoint { label?, gesture? }` and `wm.checkpoint(label?, meta?)` (#44).** An explicit undo step for hosts that record their own (content edits, agent steps) and used to send a no-op command as a vehicle: since 0.2.0 a geometry or layout command that changes nothing is `unchanged` and leaves no step (Mallory worked around it with `layout/set` and an unread `step` key). A checkpoint always records exactly one step and changes nothing else: its result is `applied` and its state a new object with equal content, so it is never `unchanged`; undoing it returns the state as it was before. It is an ordinary command: logged, replayed to an equal state, batched, in `transaction`/`simulate` (`tx.checkpoint(...)` on the staged manager, where it is part of the one step), and subject to `history: false`, `history.ignore` and gesture coalescing. `label` (a non-blank string of at most 128 characters like a transaction name, else `invalid-label`, category `invalid`, `detail: { labelType, length? }`) is what `undoLabel`/`redoLabel` show; without it the catalog title "Checkpoint". Event `history/checkpointed { label? }`. `COMMANDS` lists 70 commands and `COMMAND_CATALOG` describes it (group "History"); there are 50 event types. The host attaches its own undo action by listening (`subscribe`, `wm.log`); window-algebra never runs it. Pattern: [docs/api/manager.md](docs/api/manager.md#hosts-that-record-their-own-undo-steps), reference: [docs/api/commands.md](docs/api/commands.md#historycheckpoint). Tests: `test/history-checkpoint.test.mjs`, `test/types/outcomes-transactions.mts`.
+- **`history/checkpoint { label?, gesture? }` and `wm.checkpoint(label?, meta?)` (#44).** An explicit undo step for hosts that record their own (content edits, agent steps) and used to send a no-op command as a vehicle: since 0.2.0 a geometry or layout command that changes nothing is `unchanged` and leaves no step (hosts worked around it with `layout/set` and an unread `step` key). A checkpoint always records exactly one step and changes nothing else: its result is `applied` and its state a new object with equal content, so it is never `unchanged`; undoing it returns the state as it was before. It is an ordinary command: logged, replayed to an equal state, batched, in `transaction`/`simulate` (`tx.checkpoint(...)` on the staged manager, where it is part of the one step), and subject to `history: false`, `history.ignore` and gesture coalescing. `label` (a non-blank string of at most 128 characters like a transaction name, else `invalid-label`, category `invalid`, `detail: { labelType, length? }`) is what `undoLabel`/`redoLabel` show; without it the catalog title "Checkpoint". Event `history/checkpointed { label? }`. `COMMANDS` lists 70 commands and `COMMAND_CATALOG` describes it (group "History"); there are 50 event types. The host attaches its own undo action by listening (`subscribe`, `wm.log`); window-algebra never runs it. Pattern: [docs/api/manager.md](docs/api/manager.md#hosts-that-record-their-own-undo-steps), reference: [docs/api/commands.md](docs/api/commands.md#historycheckpoint). Tests: `test/history-checkpoint.test.mjs`, `test/types/outcomes-transactions.mts`.
 
 ## 0.3.0 — extension data slot and joint geometry checks (2026-12-14)
 
@@ -34,7 +34,7 @@ Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migr
 
 ### Changed (breaking)
 
-- **`wm.move(id, { x?, y? }, meta?)` and `wm.resize(id, { width?, height? }, meta?)` replace the positional forms (#22).** Omitted fields are preserved. The old `wm.move(id, x, y)` / `wm.resize(id, width, height)` throw a `TypeError` that names the migration guide. The commands (`window/move`, `window/resize`), `simulate(command, state?)`, saved logs and `STATE_VERSION` are unchanged. Mallory (`^0.1.4`) has no call sites to change: it dispatches the commands.
+- **`wm.move(id, { x?, y? }, meta?)` and `wm.resize(id, { width?, height? }, meta?)` replace the positional forms (#22).** Omitted fields are preserved. The old `wm.move(id, x, y)` / `wm.resize(id, width, height)` throw a `TypeError` that names the migration guide. The commands (`window/move`, `window/resize`), `simulate(command, state?)`, saved logs and `STATE_VERSION` are unchanged. Hosts that dispatch the commands have no call sites to change.
 
 ### Changed (breaking)
 
@@ -100,7 +100,7 @@ Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migr
 
 ## 0.1.4 — hooks for hosts that own undo and announcements (2026-10-20)
 
-Additive: nothing changes without the new options and calls, so `^0.1.0` picks this up. Asked for by Viaframe (a spatial notebook) (#14).
+Additive: nothing changes without the new options and calls, so `^0.1.0` picks this up. Asked for by a host application (a spatial notebook) (#14).
 
 ### Added
 

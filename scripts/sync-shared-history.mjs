@@ -1,5 +1,5 @@
 // Re-vendors the shared history fixtures and runner from a constrain checkout.
-//   CONSTRAIN_CHECKOUT=~/Projects/@johnhenry/constrain node scripts/sync-shared-history.mjs
+//   CONSTRAIN_CHECKOUT=/path/to/constrain node scripts/sync-shared-history.mjs
 // Copies tooling/history-fixtures/{fixtures.json,runner.mjs} into test/shared-history/ with a header naming the source commit.
 // The adapter (test/shared-history/adapter.mjs) is owned by this repository and is not overwritten.
 import {readFile, writeFile, mkdir} from 'node:fs/promises';

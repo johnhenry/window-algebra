@@ -16,11 +16,11 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 
 ## State shape
 
-`createState()` returns (with `STATE_VERSION` 3):
+`createState()` returns (with `STATE_VERSION` 4):
 
 ```js
 {
-  version: 3,                       // STATE_VERSION; see versioning.md
+  version: 4,                       // STATE_VERSION; see versioning.md
   config: { ...DEFAULT_CONFIG },    // see "Configuration" below
   windows: { [id]: WindowRecord },
   workspaces: { [id]: WorkspaceRecord },
@@ -113,7 +113,7 @@ A window is visible when its workspace is the active workspace **of its own outp
 | `LAYERS` | `["background", "normal", "top", "modal", "popover", "notification", "system"]`, bottom to top. Frozen. |
 | `ROLES` | `["window", "dialog", "sheet", "popover", "menu", "tooltip", "panel", "notification"]`. Frozen. |
 | `STATUSES` | `["normal", "minimized", "maximized", "fullscreen", "popped-out"]`. Frozen. |
-| `STATE_VERSION` | `2` |
+| `STATE_VERSION` | `4` |
 | `DEFAULT_OUTPUT` | `"primary"`, the id of the output every fresh state starts with. |
 | `DEFAULT_CONFIG` | The frozen default configuration below. |
 
