@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — extension data slot and joint geometry checks (2026-12-14)
 
 Additive for 0.3.0, with one state-shape change: `STATE_VERSION` is 4. The version is not bumped here; the release PR does that. Migration notes: [docs/migration/0.3.0.md](docs/migration/0.3.0.md). (#41.) Introduced in 59cc624.
 
