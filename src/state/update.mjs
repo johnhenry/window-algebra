@@ -23,6 +23,7 @@ import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
 import { validIntent } from "./gesture.mjs";
+import { validNamespace, jsonProblem, copyJSON, createExtensionData } from "./extension-data.mjs";
 
 const RENDER = Object.freeze({ type: "render" });
 
@@ -31,6 +32,10 @@ const MODES = Object.freeze(["tiled", "floating"]);
 const result = (state, events = [], effects = []) => ({ state, events, effects });
 const rejected = (state, command, reason) =>
   result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason }]);
+
+/** A refusal that names its category and detail (see `finish`); `category` is `invalid`. */
+const refused = (state, command, reason, detail) =>
+  result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason, category: "invalid", detail }]);
 
 const without = (list, id) => list.filter((item) => item !== id);
 
@@ -601,6 +606,15 @@ const handlers = {
     if (win.status !== "popped-out") return result(state);
     const next = setWindow(state, win.id, { status: "normal" });
     return result(next, [{ type: "window/status-changed", id: win.id, status: "normal", previous: "popped-out" }], [RENDER]);
+  },
+
+  /** Set (or, with `data: undefined`, clear) a window's `data`: the opaque payload `window/create` takes. */
+  "window/set-data"(state, command) {
+    const win = state.windows[command.id];
+    if (!win) return rejected(state, command, "unknown-window");
+    const { data: _old, ...rest } = win;
+    const next = { ...state, windows: { ...state.windows, [win.id]: command.data === undefined ? rest : { ...rest, data: command.data } } };
+    return result(next, [{ type: "window/data-changed", id: win.id }]);
   },
 
   "window/set-title"(state, command) {
@@ -1186,6 +1200,34 @@ const handlers = {
     return result(next, [{ type: "layout/toggled", workspace: wsId, layout }], [RENDER]);
   },
 
+  /**
+   * Store plain JSON under `namespace` in `state.extensions` (`{ namespace, value, version? }`); `version` is the schema
+   * version of the value, kept in `state.extensionVersions` for a registered `migrate` (a manager with a registration for
+   * the namespace validates the value and stamps its own version). Never touches rules, config or windows.
+   */
+  "extension/set"(state, command) {
+    const { namespace, value, version } = command;
+    if (!validNamespace(namespace)) return refused(state, command, "invalid-namespace", { namespace: typeof namespace === "string" ? namespace : String(namespace) });
+    if (version !== undefined && !(Number.isInteger(version) && version >= 0)) return refused(state, command, "invalid-extension-data", { namespace, reason: "bad-version" });
+    const problem = jsonProblem(value);
+    if (problem) return refused(state, command, "invalid-extension-data", { namespace, ...problem });
+    const extensionVersions = { ...(state.extensionVersions ?? {}) };
+    if (version === undefined || version === 0) delete extensionVersions[namespace];
+    else extensionVersions[namespace] = version;
+    const next = { ...state, extensions: { ...(state.extensions ?? {}), [namespace]: copyJSON(value) }, extensionVersions };
+    return result(next, [{ type: "extension/changed", namespace }]);
+  },
+
+  /** Drop a namespace's value and version. Removing what is not there changes nothing. */
+  "extension/remove"(state, command) {
+    const { namespace } = command;
+    if (!validNamespace(namespace)) return refused(state, command, "invalid-namespace", { namespace: typeof namespace === "string" ? namespace : String(namespace) });
+    if (!Object.hasOwn(state.extensions ?? {}, namespace)) return result(state);
+    const { [namespace]: _value, ...extensions } = state.extensions;
+    const { [namespace]: _version, ...extensionVersions } = state.extensionVersions ?? {};
+    return result({ ...state, extensions, extensionVersions }, [{ type: "extension/changed", namespace }]);
+  },
+
   /** Shallow patch; plain-object values (drag, defaultPlacement) merge one level deep. */
   "config/set"(state, command) {
     const { type: _type, ruleSeq: floor, ...patch } = command;
@@ -1469,7 +1511,7 @@ function setStatus(state, command, status) {
  * plain `state.windows[id]` lookup find an inherited non-window, so those
  * names are refused up front.
  */
-const NAME_FIELDS = ["id", "target", "to", "parent", "workspace", "output", "fallback"];
+const NAME_FIELDS = ["id", "target", "to", "parent", "workspace", "output", "fallback", "namespace"];
 /** An id-bearing field that is present but not a string: refused, never coerced through `toString`. */
 const badName = (value, strict) => value !== undefined && value !== null && typeof value !== "string" && (strict || typeof value === "object" || typeof value === "function");
 /** `id` and `target` must be strings; `parent` and `anchor.to` must not be objects (a bad primitive there is `unknown-parent`). */
@@ -1545,7 +1587,13 @@ export const reduce = (state, command, extensions) => update(state, command, ext
  * A state migrate rejects (a future version, or no migration path) is
  * replayed as given, since there is nothing sound to upgrade it to.
  */
-export const replay = (state, commands, extensions) => {
+export const replay = (state, commands, extensions, options) => {
   const migrated = migrate(state);
-  return commands.reduce((acc, cmd) => reduce(acc, cmd, extensions), migrated.ok ? migrated.state : state);
+  let start = migrated.ok ? migrated.state : state;
+  // Registered extension data is brought to its version too; a start that cannot be prepared is replayed as given.
+  if (migrated.ok && options?.extensionData !== undefined) {
+    const prepared = createExtensionData(options.extensionData).prepare(start);
+    if (prepared.ok) start = prepared.state;
+  }
+  return commands.reduce((acc, cmd) => reduce(acc, cmd, extensions), start);
 };

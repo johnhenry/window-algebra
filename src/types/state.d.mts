@@ -412,7 +412,14 @@ export interface State {
   urgent: string[];
   /** Counter behind generated rule ids (`rule-<n>`). It only goes up, so a removed rule's generated id is never reused. */
   ruleSeq: number;
+  /** The extension-data slot: plain JSON a package keeps under its own namespace (see `extension/set`). Unknown namespaces are kept as they are. */
+  extensions: Record<string, JSONValue>;
+  /** The schema version each extension value was written at (absent: 0); what a registered `migrate` is called with. */
+  extensionVersions: Record<string, number>;
 }
+
+/** Plain, serializable data: what the extension-data slot holds. */
+export type JSONValue = null | boolean | number | string | JSONValue[] | { [key: string]: JSONValue };
 
 export interface WorkspaceInput {
   id: string;
@@ -427,6 +434,10 @@ export interface CreateStateOptions {
   /** The default layout for workspaces given by id. */
   layout?: LayoutSpec;
   config?: ConfigInput;
+  /** Initial extension data, `{ [namespace]: JSONValue }`; copied. Throws `TypeError` for a bad namespace or a value that is not plain JSON. */
+  extensions?: Record<string, JSONValue>;
+  /** Registrations the data is validated against and stamped with (see `createExtensionData`); a refusal throws `TypeError`. */
+  extensionData?: import("../index.mjs").ExtensionDataRegistrations;
 }
 
 /** The input of `createWindowRecord` (a `window/create` payload without its `type`). */

@@ -17,8 +17,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | --- | --- |
 | `update` / `wm.dispatch` / `wm.simulate` | `{ ok: false, outcome: "rejected", state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [], reason, category }` |
 | `batch` / `wm.transaction` / `wm.batch` | the same, plus `failed: { index, command, reason, category }` and `steps`; the original state, no effects |
-| `wm.load` | returns `null`; subscribers get `state/load-rejected { reason, version? }` |
-| `wm.restoreState` | the standard rejection (`reason` is one of the load reasons, with its `category`), and the same `state/load-rejected` event |
+| `wm.load` | returns `null`; subscribers get `state/load-rejected { reason, version?, detail? }` |
+| `wm.restoreState` | the standard rejection (`reason` is one of the load reasons, with its `category`, and for the extension reasons a `detail`), and the same `state/load-rejected` event |
 | `migrate` | `{ ok: false, state: null, reason, version? }` |
 | `validate` (layout trees) | `{ ok: false, errors: [{ path, message }] }` |
 | `previewDrop`, `dropTargetAt` | `null` |
@@ -120,6 +120,9 @@ Every answer that says whether something worked has the same fields, and no othe
 | `too-small` | `window/drop` (`tooSmall: "reject"` with `geometry`) |
 | `blocked` | `window/drop`, `window/detach`, `window/pop-out` |
 | `invalid-json`, `invalid-state`, `future-version`, `no-migration-path` | `wm.load` (`state/load-rejected`) and `migrate` (except `invalid-json`) |
+| `invalid-namespace` | `extension/set`, `extension/remove` (`category` invalid): not a non-empty string of at most 128 characters, or an `Object.prototype` key (which is `invalid-id`) |
+| `invalid-extension-data` | `extension/set` (`category` invalid; `detail: { namespace, reason, ... }`: the value is not plain JSON (`not-json`), too deep, or over `MAX_EXTENSION_BYTES` (`too-large`), or a registration's `validate` refused it, threw or answered nothing usable); also `wm.load` / `wm.restoreState` / `createWindowManager({ state })` when a registered namespace's stored data fails its registration (`validate-refused`, `no-migration`, `migrate-threw`, ...). A load refusal leaves the manager untouched |
+| `future-extension-version` | `wm.load` / `wm.restoreState` / `createWindowManager({ state })` (`category` invalid; `detail: { namespace, version, supported }`): a registered namespace's data was written at a newer version than its registration supports |
 
 ## What throws
 
@@ -131,7 +134,8 @@ Every answer that says whether something worked has the same fields, and no othe
 | `fromJSON` | `TypeError`, `SyntaxError` | an invalid tree (all errors listed), or invalid JSON text |
 | `transform` (and every transform built on it) | `TypeError` | the input is not a node |
 | `derive` / `wm.present` / a render | `TypeError` | no interpreter for the workspace's layout type, or an interpreter that returned a non-node. The manager rejects unknown types up front to prevent this. |
-| `createState` | `TypeError` | `workspaces` is empty |
+| `createState` | `TypeError` | `workspaces` is empty; an `extensions` namespace or value that is invalid (not plain JSON, too large), or that a registration in `extensionData` refuses |
+| `createWindowManager` | `TypeError` | `extensionData` is malformed (not an object keyed by valid namespaces, a registration without an integer `version` of at least 0 or without a `validate` function, a `migrate` that is not a function); a given `state` whose registered extension data fails its registration (`invalid-extension-data` / `future-extension-version`, named in the message) |
 | `createResize` | `TypeError` | an unknown edge |
 | `wm.move`, `wm.resize`, `wm.edit` | `TypeError` | a patch that is not a plain object, an unknown field, a field that belongs to the other method, or the removed positional form (see [Migrating to 0.2.0](../migration/0.2.0.md)). A bad *value* is an `invalid-geometry` rejection instead. |
 | `wm.ref` | `TypeError` | an empty or non-string id, or a reference from another manager |

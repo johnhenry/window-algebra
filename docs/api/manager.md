@@ -37,6 +37,7 @@ createWindowManager({
   modifiers,   // extra/override layout modifiers for derive
   extensions,  // extra/override command handlers for update, keyed by command type (typed: see "TypeScript types")
   policies,    // ordered geometry policies every floating move/resize/detach passes through (see "Geometry policies")
+  extensionData, // registrations for the extension-data slot { [namespace]: { version, validate, migrate? } } (see ./extensions.md)
   companionDepth, // how many hops of policy `companions` are followed (default 1; see "Companions of companions")
   explain,     // the inspect/explain module (import * as explain from "@johnhenry/window-algebra/explain"): installs wm.inspect/explain/explainCommand
   drops,       // extra/override drop interpreters, keyed by layout type
@@ -128,6 +129,9 @@ Each is a thin `dispatch` of one command, and returns what `dispatch` returns. E
 | `resizeSplit(path, { delta } \| { weights }, options?)` | `layout/resize-split` (`options`: `workspace`, `index`) |
 | `toggleLayout(a?, b?, workspace?)` | `layout/toggle` |
 | `setRules(rules)` | `rules/set` |
+| `setData(id, data, meta?)` | `window/set-data` (`data: undefined` clears it) |
+| `setExtensionData(namespace, value, meta?)` | `extension/set` (validated against its [registration](./extensions.md#registration), if any) |
+| `removeExtensionData(namespace, meta?)` | `extension/remove` |
 
 There is no convenience method for `window/set-layer`, `window/set-title`, `window/set-constraints`, `window/detach`, `workspace/remove`, `workspace/rename`, `workspace/reorder`, `output/reorder`, `window/from-scratchpad`, `layout/to-tree`, `layout/rotate-split` or `config/set`. Use `dispatch`.
 
@@ -163,7 +167,7 @@ const out = wm.transaction((m) => {
 }, { name: "Resize pair" });
 ```
 
-The callback receives a **staged manager**: the same command methods (`move`, `edit`, `focus`, `dispatch`, ...), plus `state`, `getState`, `placement`, `ref`, `refs` and a pure `simulate`. Each command is validated against the state the previous one produced.
+The callback receives a **staged manager**: the same command methods (`move`, `edit`, `focus`, `dispatch`, `setExtensionData`, `removeExtensionData`, `setData`, ...), plus `state`, `getState`, `extensionData(ns)`, `placement`, `ref`, `refs` and a pure `simulate`, so a data edit and placements are one transaction and one undo step. Each command is validated against the state the previous one produced.
 
 - **On success** the staged state is committed as **one undo step** (`undoLabel` is `name`), **one render** and **one notification** (the subscriber's `command` is `{ type: "transaction", name?, commands }`). `wm.log` holds the commands that changed state, individually, so `replay(wm.origin, wm.log)` still equals the state. The result is the usual one plus `steps` (per command: `index`, `command`, `ok`, `outcome`, `edits` or `reason`/`category`); `edits` are concatenated and the outcome is `adjusted` if any step was.
 - **On failure** (a step is rejected) the callback keeps running, the step's rejection is returned to it, and at the end nothing is kept: state, history and log are untouched, effects are discarded, and the result is `rejected` with the first failing step's `reason` and `failed: { index, command, reason, category }`. Subscribers and `onRejected` hear that one rejection.
@@ -483,7 +487,7 @@ The pipeline is a set of command handlers wrapping the built-in ones (and a host
 
 Everything is one handler result: one event per window, one log entry, one undo step, one notification. Any failure rejects the whole thing and keeps the state, which is what makes multi-window edits atomic (they are also atomic inside `transaction` and `batch`).
 
-Policy fields: `name` (unique), `kind` (`"preference"` default or `"requirement"`), `weight` (preferences), `prefer`, `constrain`, `check`, `companions`, `applies`. A `prefer`/`constrain` answer is a partial `{ x, y, width, height }`; a move cannot change size and a field that is not a number (`"center"`) is closed, so those entries are ignored. `check` returns `true`, `false` or `{ ok, reason?, detail? }`; a failed check is always rejected as `policy-violation` (`conflict`) with the check's own `reason` in `detail.reason` (a reason of your own can never collide with a built-in one such as `unknown-window`). Policies must be pure functions of their arguments (`rect`, `ctx = { state, id, window, kind, intent, command, current, requested, companion?, stored? }`): the log keeps the last command of a gesture and a replay must land on the same state. What a policy is handed is a copy it cannot change: `ctx.command` and `ctx.intent` are frozen copies, `ctx.state` and `ctx.window` are read-only views (writing throws, and the policy faults with `policy-threw`), `rect`, `current` and `requested` are frozen. Policies run on **every `pointermove`** of a gesture, so keep them cheap (no allocation-heavy search, no I/O).
+Policy fields: `name` (unique), `kind` (`"preference"` default or `"requirement"`), `weight` (preferences), `prefer`, `constrain`, `check`, `checkAll` (requirements; [below](#the-joint-proposal-ctxproposal-ctxroot-and-checkall)), `companions`, `applies`. A `prefer`/`constrain` answer is a partial `{ x, y, width, height }`; a move cannot change size and a field that is not a number (`"center"`) is closed, so those entries are ignored. `check` returns `true`, `false` or `{ ok, reason?, detail? }`; a failed check is always rejected as `policy-violation` (`conflict`) with the check's own `reason` in `detail.reason` (a reason of your own can never collide with a built-in one such as `unknown-window`). Policies must be pure functions of their arguments (`rect`, `ctx = { state, id, root, proposal, window, kind, intent, command, current, requested, companion?, stored? }`): the log keeps the last command of a gesture and a replay must land on the same state. What a policy is handed is a copy it cannot change: `ctx.command` and `ctx.intent` are frozen copies, `ctx.state` and `ctx.window` are read-only views (writing throws, and the policy faults with `policy-threw`), `rect`, `current` and `requested` are frozen. Policies run on **every `pointermove`** of a gesture, so keep them cheap (no allocation-heavy search, no I/O).
 
 **Rejections** (all `command/rejected`; the result is `{ ok, outcome, reason, category, detail? }`, there is no `code`): `policy-violation` (a `check` failed; the check's own reason is `detail.reason`; `conflict`), `incompatible-requirements` (requirements that keep changing each other's result, or a repaired rect that fails its own check; `conflict`; `detail.policies`), `unknown-window` (a companion that does not exist; `missing`), `companion-not-floating`, `conflicting-companions` (two policies ask different values of one companion field; `conflict`) and `companion-cycle` (a chain of companions came back to a window with different values; `conflict`; `detail.path`), `invalid-policy-result` and `policy-threw` (a policy returned something unusable, or threw: in `prefer`, `constrain`, `check`, `companions`, `applies`, or while its answer was read, a throwing getter included; `failed`; `detail.policy` and `detail.hook`).
 
@@ -521,6 +525,30 @@ By default a policy's `companions` hook runs for the edited window only: a chain
 const chain = { name: "chain", prefer: () => null, companions: (r, ctx) => ({ a: { b: { x: r.x + 110 } }, b: { c: { x: r.x + 110 } } })[ctx.id] };
 const wm = createWindowManager({ policies: [chain], companionDepth: 2 });
 wm.move("a", { x: 20 });   // b and c follow; result.policies.hops = [{ id: "b", of: "a", depth: 1, … }, { id: "c", of: "b", depth: 2, … }]
+```
+
+### The joint proposal: `ctx.proposal`, `ctx.root` and `checkAll`
+
+A policy hook sees one window at a time, but a requirement such as "these two windows keep their distance" is about the whole edit. Every hook (`applies`, `prefer`, `constrain`, `check`, `companions`) therefore also gets, in `ctx`:
+
+- `ctx.root`: the id of the window the command edits (`ctx.id` is the window the hook is about: the same, or a companion).
+- `ctx.proposal`: a **read-only** map `{ [windowId]: rect }` of the edit as it stands where the hook runs: the root's rect and every companion already decided, with `ctx.id` at the rect the hook is looking at. In `prefer` that is the root's requested rect; while the root is settled, the root at the rect being repaired or checked; while a companion is settled, the root's final rect, the companions decided before it and the companion at its proposed rect; once a window's placement is stored (after its own size limits), the stored rect. A policy cannot change it (writing throws and the policy faults with `policy-threw`, like `ctx.state`). A companion's `check` can therefore verify the joint placement, not only its own rect.
+
+```js
+const keepAligned = {
+  name: "aligned", kind: "requirement",
+  check: (rect, ctx) => ctx.id !== "b" || !ctx.proposal.a || ctx.proposal.a.y === rect.y,   // b's check reads a's final rect
+};
+```
+
+A check on a companion sees only what was decided before it. For a verdict over the **whole** final edit, a requirement may have `checkAll(ctx)`:
+
+- It runs **once per command**, after every window (the root and every companion, any depth) is final, including each window's own size limits: `ctx.proposal` is the final joint proposal as it will be stored, `ctx.id` and `ctx.root` are the edited window, `ctx.stored` is `true`.
+- It answers like `check`: `true`, `false` or `{ ok, reason?, detail? }`. A failure rejects the **whole command** (`policy-violation`, `conflict`, `detail: { policy, reason?, ...detail }`), keeps the state, and is atomic in `transaction`/`batch`. It is a requirement hook: it cannot be bypassed, `applies(ctx)` can switch it off, a throw is `policy-threw` (`detail.hook: "checkAll"`), and a requirement may have `checkAll` alone. It does not run for a cancel/restore, which skip every policy. Like every hook it must be a pure function of `ctx` (it can read the [extension-data slot](./extensions.md) through `ctx.state.extensions`).
+
+```js
+// a host requirement clamps a companion: the link a and b were meant to keep no longer holds, so the edit is refused
+const linked = { name: "links", kind: "requirement", checkAll: (ctx) => ctx.proposal.a?.x === ctx.proposal.b?.x ? true : { ok: false, reason: "link-broken" } };
 ```
 
 ## Edit sessions: `beginEdit`
@@ -586,7 +614,7 @@ explain.describeReason(wm.explain("editor", { topic: "focus" }).reasons[0]);   /
 | Member | Description |
 | --- | --- |
 | `serialize()` | `JSON.stringify(getState())`. It includes `version`. A function layout spec does not survive. |
-| `load(stateOrJSON)` | Accepts a state object or a JSON string. It parses and [migrates](./versioning.md) it, then installs it as the new present (recorded as an undo step when history is on), starts a new `origin`, renders, notifies `state/loaded`, and returns the loaded state. On failure it notifies `state/load-rejected { reason, version? }` (`invalid-json`, `invalid-state`, `future-version`, `no-migration-path`), leaves the current state untouched and returns `null`. It never throws. |
+| `load(stateOrJSON)` | Accepts a state object or a JSON string. It parses and [migrates](./versioning.md) it (with the `extensionData` option, also [each registered namespace's data](./extensions.md#registration)), then installs it as the new present (recorded as an undo step when history is on), starts a new `origin`, renders, notifies `state/loaded`, and returns the loaded state. On failure it notifies `state/load-rejected { reason, version? }` (`invalid-json`, `invalid-state`, `future-version`, `no-migration-path`, and `invalid-extension-data` / `future-extension-version` with a `detail`), leaves the current state untouched and returns `null`. It never throws. |
 
 ## Snapshot, restore, clone and reset
 
@@ -639,9 +667,9 @@ Pure, exported from the root entry:
 | Export | Description |
 | --- | --- |
 | `snapshot(state)` | A detached plain-data copy (`JSON.parse(JSON.stringify(state))`; a function layout spec does not survive). Keep it, compare it, store it. |
-| `diffStates(before, after)` | What changed, from states or snapshots: `{ empty, changes, windows, workspaces, outputs, focus, activeWorkspace, focusedOutput, config }`. |
+| `diffStates(before, after)` | What changed, from states or snapshots: `{ empty, changes, windows, workspaces, outputs, focus, activeWorkspace, focusedOutput, config, extensions }`. |
 
-`changes` lists every leaf difference as `{ path, op: "add" | "remove" | "replace", before?, after? }`; objects are compared key by key and arrays whole. `windows`, `workspaces` and `outputs` are `{ added, removed, changed }`: ids, and for `changed` a map from id to the top-level fields that differ. `focus` (the focused window id), `activeWorkspace` and `focusedOutput` are `{ before, after }` or `null`; `config` names the changed config keys.
+`changes` lists every leaf difference as `{ path, op: "add" | "remove" | "replace", before?, after? }`; objects are compared key by key and arrays whole. `windows`, `workspaces` and `outputs` are `{ added, removed, changed }`: ids, and for `changed` a map from id to the top-level fields that differ. `focus` (the focused window id), `activeWorkspace` and `focusedOutput` are `{ before, after }` or `null`; `config` names the changed config keys; `extensions` is `{ added, removed, changed }` namespaces of the [extension-data slot](./extensions.md) (`changed`: present in both, value differs).
 
 ```js
 const before = wm.getState();

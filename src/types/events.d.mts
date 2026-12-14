@@ -77,10 +77,13 @@ export type RejectionReason =
   | "unknown-rule"
   | "invalid-rule"
   | "duplicate-rule-id"
+  | "invalid-namespace"
+  | "invalid-extension-data"
+  | "future-extension-version"
   | "disposed";
 
 /** Why `wm.load` (or `migrate`) refused a state. */
-export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path";
+export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path" | "invalid-extension-data" | "future-extension-version";
 
 export interface CommandRejected {
   type: "command/rejected";
@@ -169,6 +172,16 @@ export interface WindowRetitled {
   type: "window/retitled";
   id: string;
   title: string;
+}
+/** A window's `data` was replaced or cleared (`window/set-data`). */
+export interface WindowDataChanged {
+  type: "window/data-changed";
+  id: string;
+}
+/** A namespace of the extension-data slot was set or removed (`extension/set`, `extension/remove`). */
+export interface ExtensionChanged {
+  type: "extension/changed";
+  namespace: string;
 }
 export interface WindowConstrained {
   type: "window/constrained";
@@ -392,6 +405,10 @@ export interface StateLoadRejected {
   type: "state/load-rejected";
   reason: LoadRejectionReason;
   version?: number;
+  /** Set for the two extension-data reasons: `"invalid"`. */
+  category?: "invalid";
+  /** Set for the two extension-data reasons: `{ namespace, ... }` (`reason`, `version`, `supported`, and what a registration's `validate` gave). */
+  detail?: Record<string, unknown>;
 }
 
 /** Events `update` can return. */
@@ -412,6 +429,8 @@ export type UpdateEvent =
   | WindowDetached
   | WindowStatusChanged
   | WindowRetitled
+  | WindowDataChanged
+  | ExtensionChanged
   | WindowConstrained
   | WindowSwapped
   | WindowDropped

@@ -19,6 +19,12 @@ assert.deepEqual(restored.getState(), wm.getState());
 // Loading moves focus from nothing to the saved focus, and says so like any command would.
 assert.deepEqual(events.map((e) => e.type), ["state/loaded", "window/focused"]);
 
+// --- Extension data (0.3.0) rides along: plain JSON under a namespace, saved and restored with the state.
+wm.setExtensionData("@example/links", { pairs: [["editor", "notes"]] });
+const withData = createWindowManager();
+assert.equal(withData.restoreState(wm.serialize()).ok, true);
+assert.deepEqual(withData.extensionData("@example/links"), { pairs: [["editor", "notes"]] });
+
 // --- A version-0 state (no `version` field, no outputs, no config.drag) upgrades step by step.
 const current = createState();
 const legacy = {
@@ -40,7 +46,9 @@ assert.equal(up.state.focusedOutput, DEFAULT_OUTPUT); // 1 -> 2 backfilled a sin
 assert.deepEqual(up.state.outputs[DEFAULT_OUTPUT].workspaces, ["main"]);
 assert.ok(update(up.state, { type: "window/create", id: "x" }).state.windows.x); // and it works
 assert.equal(up.state.ruleSeq, 0); // 2 -> 3 backfilled the rule-id counter
-assert.deepEqual(Object.keys(MIGRATIONS).map(Number), [0, 1, 2]);
+assert.deepEqual(up.state.extensions, {}); // 3 -> 4 backfilled the (empty) extension-data slot
+assert.deepEqual(up.state.extensionVersions, {});
+assert.deepEqual(Object.keys(MIGRATIONS).map(Number), [0, 1, 2, 3]);
 
 // A current state passes through as the same reference.
 assert.equal(migrate(current).state, current);

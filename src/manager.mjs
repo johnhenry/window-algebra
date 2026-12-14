@@ -21,6 +21,7 @@ import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { createGeometryPipeline, PIPELINE_COMMANDS } from "./state/policies.mjs";
+import { createExtensionData } from "./state/extension-data.mjs";
 import { createEditSessions } from "./edit-session.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
@@ -119,6 +120,10 @@ const coalesce = (commands, command) => {
  *   `window/move`, `window/resize` and `window/detach` passes through; see `createGeometryPipeline`
  * @param {object} [options.explain] the inspect/explain module (`import * as explain from "@johnhenry/window-algebra/explain"`):
  *   installs `wm.inspect`, `wm.explain` and `wm.explainCommand`; the manager does not import it, so a bundle without it stays small
+ * @param {object} [options.extensionData] registrations for the extension-data slot, `{ [namespace]: { version,
+ *   validate(value) → true | { reason, detail? }, migrate?(fromVersion, value) → value } }`: what is set under a registered
+ *   namespace is validated, and data in a state that is given, loaded, restored, replayed or cloned is migrated to `version`
+ *   and validated (a bad or newer payload refuses the whole state); data for other namespaces is kept untouched
  * @param {number} [options.companionDepth] how many hops of policy `companions` are followed (default 1: only the edited
  *   window's own companions; up to 16, a chain a to b to c needs 2)
  * @param {object} [options.drops] extra/override drop interpreters for window/drop, keyed by layout type
@@ -159,6 +164,7 @@ export const createWindowManager = ({
   modifiers,
   extensions: extraHandlers,
   policies,
+  extensionData,
   companionDepth,
   explain,
   drops,
@@ -180,10 +186,16 @@ export const createWindowManager = ({
   // always installed: with no policy it has no opinion (the command is what it would have been, with no `policies`
   // field), and it carries the adapter's edge magnet, a built-in preference.
   const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers, companionDepth });
-  const extensions = { ...handlers, ...pipeline.extensions };
+  const withPipeline = { ...handlers, ...pipeline.extensions };
+  // Registered extension data: `extension/set` on a registered namespace is validated and stamped with its version, and a
+  // state that arrives (given, loaded, restored, replayed, cloned) has its registered data migrated and validated.
+  const registry = createExtensionData(extensionData);
+  const extensions = registry.size ? { ...withPipeline, ...registry.handlers((state, command) => update(state, command, withPipeline)) } : withPipeline;
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
-  const settled = settlePolicies(given, policyRunner(extensions));
+  const prepared = registry.prepare(given);
+  if (!prepared.ok) throw new TypeError(`createWindowManager({ state }): ${prepared.reason} for extension data "${prepared.detail?.namespace}"${prepared.detail?.reason ? ` (${prepared.detail.reason})` : ""}.`);
+  const settled = settlePolicies(prepared.state, policyRunner(extensions));
   const initial = settled.state;
   // The highest rule number this manager has seen anywhere: in the current state, in a state it left behind (undo,
   // `reset`, `load`), or as a rule id chosen by the caller. It never goes down, and commands that can generate rule
@@ -969,7 +981,7 @@ export const createWindowManager = ({
     const pre = [];
     for (const entry of rebuilt) {
       if (!entry.ignored) pre.push(reached);
-      reached = replay(reached, stepCommands(entry), extensions);
+      reached = replay(reached, stepCommands(entry), extensions, { extensionData: registry });
     }
     // The state the rebuilt tail reaches is the live one (same value); it is kept as the present, so a cancel gives back the very state the session started from.
     let present = reached;
@@ -1066,6 +1078,17 @@ export const createWindowManager = ({
       toggleLayout: (a, b, workspace) => dispatch({ type: "layout/toggle", a, b, workspace }),
       /** Replace `config.rules` wholesale (rules given with an `id` keep it; the others get new ids). */
       setRules: (rules) => dispatch({ type: "rules/set", rules }),
+      /** Replace (or, with `undefined`, clear) a window's `data`. */
+      setData: (id, data, meta) => dispatch({ type: "window/set-data", id, data, ...metaOf(meta) }),
+      /** Store plain JSON under a namespace of the extension-data slot (validated against its registration, if any). */
+      setExtensionData: (namespace, value, meta) => dispatch({ type: "extension/set", namespace, value, ...metaOf(meta) }),
+      /** Drop a namespace's data. */
+      removeExtensionData: (namespace, meta) => dispatch({ type: "extension/remove", namespace, ...metaOf(meta) }),
+      /** A namespace's value (`undefined` when there is none), or with no argument the whole slot. Read-only: change it with `setExtensionData`. */
+      extensionData: (namespace) => {
+        const slot = hooks.getState().extensions ?? {};
+        return namespace === undefined ? slot : Object.hasOwn(slot, namespace) ? slot[namespace] : undefined;
+      },
       /** Add one rule: `addRule(rule, { index? })`. On success the result also has `id` and the rule's `handle`. */
       addRule: (rule, options = {}) => {
         const out = dispatch({ type: "rule/add", rule, ...(options?.index === undefined ? {} : { index: options.index }) });
@@ -1094,6 +1117,10 @@ export const createWindowManager = ({
     batch: (commands, options) => (guard("batch"), applyBatch(commands, options)),
     /** The drop-interpreter registry in effect (DROPS plus the `drops` option). */
     drops: dropRegistry,
+    /** The registered extension-data namespaces and their versions, as data (`[]` without the `extensionData` option). */
+    get extensionNamespaces() {
+      return registry.namespaces;
+    },
     /** The geometry policies in effect, as data (name, kind, weight, order, hooks); empty without the `policies` option. */
     get policies() {
       return pipeline.describe();
@@ -1214,6 +1241,10 @@ export const createWindowManager = ({
       if (t.foreign) return foreignRejection();
       return module.explainWindow(getState(), t.id, { ...explainContext(t.id, options), ...(options.topic === undefined ? {} : { topic: options.topic }) });
     },
+    /** The extension-data slot as facts (namespace, version, size, whether a registration covers it). Needs `createWindowManager({ explain })`. */
+    inspectExtensions() {
+      return explainer("inspectExtensions").inspectExtensions(getState(), { registered: registry.namespaces });
+    },
     /** A dry run of a command and why it is (not) available, before dispatching it: `{ ok, dryRun, available, reason?, because, context }`. */
     explainCommand(input) {
       const module = explainer("explainCommand");
@@ -1300,7 +1331,7 @@ export const createWindowManager = ({
      */
     clone(overrides = {}) {
       guard("clone");
-      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, companionDepth, explain, drops, history: historyOption, catalog, state: getState(), ...overrides });
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, extensionData, companionDepth, explain, drops, history: historyOption, catalog, state: getState(), ...overrides });
     },
 
     /** Serialize the logical state (the WM topology is just data). */
@@ -1334,7 +1365,7 @@ export const createWindowManager = ({
       const parsed = parseIncoming(state);
       if (!parsed.ok) {
         notify([parsed.event], null);
-        return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason) };
+        return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason, parsed.event.category), ...(parsed.event.detail === undefined ? {} : { detail: parsed.event.detail }) };
       }
       const { state: installed, events } = install(parsed.state, "state/loaded");
       return { ok: true, outcome: "applied", state: installed, events, effects: [], edits: [] };
@@ -1388,7 +1419,10 @@ export const createWindowManager = ({
       return { ok: false, event: { type: "state/load-rejected", reason: "invalid-json" } };
     }
     const migrated = migrate(parsed);
-    return migrated.ok ? { ok: true, state: migrated.state } : { ok: false, event: { type: "state/load-rejected", reason: migrated.reason, version: migrated.version } };
+    if (!migrated.ok) return { ok: false, event: { type: "state/load-rejected", reason: migrated.reason, version: migrated.version } };
+    // Registered extension data is migrated and validated as part of the load: a bad or newer payload refuses all of it.
+    const prepared = registry.prepare(migrated.state);
+    return prepared.ok ? { ok: true, state: prepared.state } : { ok: false, event: { type: "state/load-rejected", reason: prepared.reason, category: prepared.category, detail: prepared.detail } };
   };
 
   /** Make `next` the present as a new baseline (a history step when history is on), render, notify. */

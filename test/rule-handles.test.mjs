@@ -350,13 +350,13 @@ describe("continuous policies (#27)", () => {
 });
 
 describe("state version 3 (#27)", () => {
-  test("STATE_VERSION is 3 and a version 2 state is migrated: rules get ids and ruleSeq starts after them", () => {
-    assert.equal(STATE_VERSION, 3);
+  test("a version 2 state is migrated (STATE_VERSION is 4 now): rules get ids and ruleSeq starts after them", () => {
+    assert.equal(STATE_VERSION, 4);
     const old = { ...createState(), version: 2, config: { ...createState().config, rules: [{ match: { role: "dialog" } }, { id: "keep", set: { layer: "top" } }, { set: { layer: "modal" } }] } };
     delete old.ruleSeq;
     const out = migrate(old);
     assert.equal(out.ok, true);
-    assert.equal(out.state.version, 3);
+    assert.equal(out.state.version, 4);
     assert.deepEqual(out.state.config.rules.map((r) => r.id), ["rule-1", "keep", "rule-2"]);
     assert.equal(out.state.ruleSeq, 2);
     const next = reduce(out.state, { type: "rule/add", rule: {} });

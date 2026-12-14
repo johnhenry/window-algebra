@@ -2,6 +2,7 @@
  * The logical (intent) state of the windowing world. Plain, serializable data.
  */
 import { validRules, assignRuleIds } from "./rules.mjs";
+import { validNamespace, jsonProblem, copyJSON, createExtensionData } from "./extension-data.mjs";
 
 /** Stacking layers, bottom to top. Ordering within a layer lives in `state.stack`. */
 export const LAYERS = Object.freeze(["background", "normal", "top", "modal", "popover", "notification", "system"]);
@@ -15,7 +16,7 @@ export const STATUSES = Object.freeze(["normal", "minimized", "maximized", "full
  * The current state shape's version. Bump this and add a step to `MIGRATIONS`
  * (see `state/migrate.mjs`) whenever a change to the state shape needs one.
  */
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 
 /** The id of the output every state starts with (sway-style: single output until more are created). */
 export const DEFAULT_OUTPUT = "primary";
@@ -134,8 +135,11 @@ export const createOutput = ({ id, workspaces = [], activeWorkspace }) => ({
  * @param {Array<string|object>} [options.workspaces] workspace ids or `{ id, layout }` objects
  * @param {object} [options.layout] default layout spec for workspaces given by id
  * @param {object} [options.config] overrides for DEFAULT_CONFIG
+ * @param {object} [options.extensions] initial extension data, `{ [namespace]: JSONValue }` (see `state/extension-data.mjs`)
+ * @param {object} [options.extensionData] registrations (`{ [namespace]: { version, validate, migrate? } }`) the data is
+ *   validated against and stamped with; a malformed value throws `TypeError`
  */
-export const createState = ({ workspaces = ["main"], layout, config = {} } = {}) => {
+export const createState = ({ workspaces = ["main"], layout, config = {}, extensions, extensionData } = {}) => {
   const list = workspaces.map((ws) =>
     typeof ws === "string"
       ? createWorkspace({ id: ws, layout, output: DEFAULT_OUTPUT })
@@ -145,6 +149,7 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
   const output = createOutput({ id: DEFAULT_OUTPUT, workspaces: list.map((ws) => ws.id) });
   // Rules given here get their ids the same way `rules/set` gives them.
   const ruled = config.rules === undefined ? undefined : numberRules(config.rules);
+  const slot = seedExtensions(extensions, extensionData);
   return {
     version: STATE_VERSION,
     config: {
@@ -179,7 +184,28 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
     lastScratchpad: null,
     /** Ids of windows currently marked urgent, oldest first. */
     urgent: [],
+    /** Extension data, `{ [namespace]: JSONValue }`: plain data a package keeps in the state (see `state/extension-data.mjs`). */
+    extensions: slot.extensions,
+    /** The schema version each extension value was written at (absent: 0). */
+    extensionVersions: slot.extensionVersions,
   };
+};
+
+/** The slot for `createState({ extensions, extensionData })`: copied, checked, and stamped for registered namespaces. */
+const seedExtensions = (given, registrations) => {
+  if (given === undefined) return { extensions: {}, extensionVersions: {} };
+  if (given === null || typeof given !== "object" || Array.isArray(given)) throw new TypeError("createState(): extensions must be an object keyed by namespace.");
+  const registry = registrations === undefined ? undefined : createExtensionData(registrations);
+  const extensions = {};
+  const extensionVersions = {};
+  for (const [namespace, value] of Object.entries(given)) {
+    if (!validNamespace(namespace)) throw new TypeError(`createState(): "${namespace}" is not a valid extension namespace.`);
+    const verdict = registry?.has(namespace) ? registry.check(namespace, value) : { ok: jsonProblem(value) === undefined, reason: "invalid-extension-data", detail: jsonProblem(value) };
+    if (!verdict.ok) throw new TypeError(`createState(): extensions["${namespace}"]: ${verdict.reason}${verdict.detail?.reason ? ` (${verdict.detail.reason})` : ""}.`);
+    extensions[namespace] = copyJSON(value);
+    if (verdict.version) extensionVersions[namespace] = verdict.version;
+  }
+  return { extensions, extensionVersions };
 };
 
 /** Ids and canonical form for a rule list given to `createState` (the same as `rules/set`; a malformed list throws). */

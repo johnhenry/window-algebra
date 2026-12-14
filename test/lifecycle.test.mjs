@@ -442,7 +442,7 @@ describe("snapshot, restore, clone and reset (#26)", () => {
     old.config = { ...old.config, rules: [{ match: { role: "dialog" }, set: { layer: "top" } }] };
     const wm = createWindowManager();
     assert.equal(wm.restoreState(old).ok, true);
-    assert.equal(wm.getState().version, 3);
+    assert.equal(wm.getState().version, 4);
     assert.deepEqual(wm.getState().config.rules.map((rule) => rule.id), ["rule-1"]);
   });
 

@@ -15,7 +15,7 @@
 
 ## Event catalogue
 
-The table lists every event type (47), grouped by subject. "Emitted by" names commands; *focus policy* and *refocus* are the shared steps described in [Commands › Shared behaviour](./commands.md#shared-behaviour), and can follow many commands.
+The table lists every event type (49), grouped by subject. "Emitted by" names commands; *focus policy* and *refocus* are the shared steps described in [Commands › Shared behaviour](./commands.md#shared-behaviour), and can follow many commands.
 
 ### Rejections
 
@@ -42,6 +42,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `window/detached` | `id`, `placement` | `window/detach` |
 | `window/status-changed` | `id`, `status`, `previous` | `window/minimize`, `window/maximize`, `window/fullscreen`, `window/restore`, `window/toggle-maximize`, `window/toggle-fullscreen`, `window/pop-out`, `window/pop-in`; also once per other fullscreen window that `window/fullscreen` restores, and for the fullscreen window an explicit focus elsewhere ends |
 | `window/retitled` | `id`, `title` (as given in the command) | `window/set-title` |
+| `window/data-changed` | `id` | `window/set-data` (a window's `data` was replaced or cleared) |
 | `window/constrained` | `id`, `constraints` (merged) | `window/set-constraints` |
 | `window/swapped` | `id`, `target` | `window/swap`, `window/promote`, `window/swap-next`, `window/swap-previous` |
 | `window/dropped` | `id`, `target`, `zone`, `op`, `workspace`, `tiled?` (`true` when a floating window joined the layout) | `window/drop` |
@@ -86,6 +87,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `layout/toggled` | `workspace`, `layout` | `layout/toggle` |
 | `config/changed` | `patch` | `config/set` |
 | `rules/changed` | `rules` | `rules/set`, `config/set` with `rules`, and every `rule/*` command that changes the list (after its own event) |
+| `extension/changed` | `namespace` | `extension/set`, `extension/remove` (the [extension-data slot](./extensions.md) changed under that namespace; read the new value from the state) |
 | `rule/added` | `id`, `index` | `rule/add` |
 | `rule/replaced` | `id`, `index` | `rule/replace` |
 | `rule/removed` | `id`, `index` (where it was) | `rule/remove` |
@@ -103,7 +105,7 @@ These never come from `update`. The manager sends them to subscribers with `comm
 | `history/changed` | none | `wm.undo()` / `wm.redo()`, when the state actually changed. Followed by the `window/focused` / `window/blurred` event (and a `focus` effect to `onEffect`) when the restored state has a different focus |
 | `state/loaded` | none | `wm.load()` and `wm.restoreState()` on success (and the same focus events as above) |
 | `state/reset` | `history` (`"keep"` or `"clear"`) | `wm.reset()` when it changed anything (and the same focus events) |
-| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`), `version?` | `wm.load()` and `wm.restoreState()` on failure; the state is left untouched |
+| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`, `"invalid-extension-data"`, `"future-extension-version"`), `version?`, and for the two extension reasons `category` (`"invalid"`) and `detail` (`{ namespace, ... }`) | `wm.load()` and `wm.restoreState()` on failure; the state is left untouched |
 
 ## Ordering
 

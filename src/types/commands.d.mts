@@ -1,7 +1,7 @@
 /**
  * Every built-in command, as a discriminated union keyed by `type`, with the
  * exact payload each one takes. `Command` is what `update` and `wm.dispatch`
- * accept; `COMMANDS` (a runtime array) lists the same 66 types, and a test
+ * accept; `COMMANDS` (a runtime array) lists the same 69 types, and a test
  * keeps the two in step.
  */
 import type {
@@ -16,6 +16,7 @@ import type {
   Rect,
   Role,
   Rule,
+  JSONValue,
 } from "./state.mjs";
 
 /** Fields any command may carry: the manager reads them, `update` ignores them. */
@@ -228,6 +229,12 @@ export interface WindowPopIn extends CommandMeta {
 
 // ------------------------------------------------------------------ properties
 
+/** Replace a window's `data` (the opaque payload `window/create` takes); `undefined` clears it. */
+export interface WindowSetData extends CommandMeta {
+  type: "window/set-data";
+  id: string;
+  data?: unknown;
+}
 export interface WindowSetTitle extends CommandMeta {
   type: "window/set-title";
   id: string;
@@ -430,6 +437,20 @@ export interface LayoutToggle extends CommandMeta {
 
 // ------------------------------------------------------------------ configuration
 
+/** Store plain JSON under a namespace of the extension-data slot (`state.extensions`). Never touches rules or config. */
+export interface ExtensionSet extends CommandMeta {
+  type: "extension/set";
+  namespace: string;
+  value: JSONValue;
+  /** The schema version of `value` (a manager with a registration for the namespace stamps its own). */
+  version?: number;
+}
+/** Drop a namespace's value and version; `unchanged` when there is none. */
+export interface ExtensionRemove extends CommandMeta {
+  type: "extension/remove";
+  namespace: string;
+}
+
 /** `config/set` takes the patch as the command's own fields. */
 export interface ConfigSet extends CommandMeta, ConfigPatch {
   type: "config/set";
@@ -508,6 +529,7 @@ export type Command =
   | WindowToggleFullscreen
   | WindowPopOut
   | WindowPopIn
+  | WindowSetData
   | WindowSetTitle
   | WindowSetDraggable
   | WindowReleaseOverride
@@ -540,6 +562,8 @@ export type Command =
   | LayoutRotateSplit
   | LayoutResizeSplit
   | LayoutToggle
+  | ExtensionSet
+  | ExtensionRemove
   | ConfigSet
   | RulesSet
   | RuleAdd

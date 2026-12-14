@@ -9,8 +9,8 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | Page | Covers |
 | --- | --- |
 | [State](./state.md) | The state shape (windows, workspaces, outputs, focus, stack), `createState`, `createWorkspace`, `createOutput`, `createWindowRecord`, `LAYERS`, `ROLES`, `STATUSES`, `DEFAULT_OUTPUT`, and every `config` key with its default (`DEFAULT_CONFIG`, including `drag`, `rules`, `urgency`, `snap`). |
-| [Commands](./commands.md) | `update`, `reduce`, `replay`, `COMMANDS`, extensions, the `{ state, events, effects }` protocol, and **all 66 built-in commands**: payload fields, events emitted, effects and rejection reasons. |
-| [Events and effects](./events.md) | Every event type (47, including the manager's `history/changed`, `state/loaded` and `state/load-rejected`), its fields and which commands emit it, and the two effect types. |
+| [Commands](./commands.md) | `update`, `reduce`, `replay`, `COMMANDS`, extensions, the `{ state, events, effects }` protocol, and **all 69 built-in commands**: payload fields, events emitted, effects and rejection reasons. |
+| [Events and effects](./events.md) | Every event type (49, including the manager's `history/changed`, `state/loaded` and `state/load-rejected`), its fields and which commands emit it, and the two effect types. |
 | [Queries](./queries.md) | Every read-only query (`isVisible`, `focusable`, `paintOrder`, `modalTarget`, …), the rule helpers (`matchRules`, `validRules`, `MATCH_FIELDS`, `SET_FIELDS`) `inspectWindow`/`explainWindow`/`explainCommand` with their reason codes, and `presentationContext`. |
 | [Layout algebra](./algebra.md) | The eleven primitives and every option each one accepts, `container`/`modifier`, the type guards, `validate`, `fromJSON`, and all tree transforms (`transform`, `walk`, `fold`, `mirror`, `rotate`, …). |
 | [Layouts and modifiers](./layouts.md) | `derive`, `LAYOUTS` and every layout type's spec options, the derived-layout functions (`masterStack`, `spiral`, `dock`, …), the BSP and docking-tree helpers, split sizing (`layout/resize-split` paths), and layout modifiers (`MODIFIERS`, `withModifiers`, …). |
@@ -23,10 +23,12 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | [Command palette](./palette.md) | `createPalette` (the WAI-ARIA combobox/listbox UI, shortcut, options), the pure catalog (`COMMAND_CATALOG`, `paletteEntries`, `fuzzyMatch`, field helpers), `<wa-palette>`. |
 | [Cross-tab sync](./sync.md) | `attachSync`: BroadcastChannel state snapshots, the Lamport-clock last-writer-wins policy, undo/redo and pop-out behaviour, `toSnapshot`/`fromSnapshot`. |
 | [Framework bindings](./bindings.md) | `createReactBindings` (`useWindowManager`, `useWindowState`, `WindowManagerStage`) and the `<wa-stage>` custom element (`defineWindowAlgebraElement`, `attachStage`). |
+| [Extension data](./extensions.md) | The extension-data slot (`state.extensions`): `extension/set`, `extension/remove`, `window/set-data`, `wm.extensionData`/`setExtensionData`/`removeExtensionData` (also staged), registration (`validate`, `migrate`, versions), refusals on load, and the joint-proposal view policies get (`ctx.proposal`, `ctx.root`, `checkAll`). |
 | [Versioning and migration](./versioning.md) | `STATE_VERSION`, `migrate`, `MIGRATIONS`, what each migration step does, how to add one, and the known `config.snap` gap. |
 | [TypeScript types](./types.md) | The shipped `.d.mts` declarations: the `Command` and `Event` unions, `State`, `WindowManager<C>`, typed handler maps (`HandlerMap`, `defineHandlers`, `CommandsOf`) and how custom commands are inferred, and how the types are tested. |
 | [Errors](./errors.md) | What is rejected as an event and what throws, with every rejection reason in one table. |
 | [Migrating to 0.2.0](../migration/0.2.0.md) | The breaking change (`move`/`resize` take object patches), before/after examples, the first-party consumer audit. |
+| [Migrating to 0.3.0](../migration/0.3.0.md) | `STATE_VERSION` 4 (the extension-data slot), what an older build does with a 0.3.0 snapshot, and the new policy context. |
 
 ## Entry points
 
@@ -42,7 +44,7 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | `@johnhenry/window-algebra/css` | `src/css/compile.mjs` | `compile`, `toHTML`, `styleText`, `tracks`, `px`, `anchorName`, `tabId`, `panelId`, `SPLITTER_SIZE`, `BASE_CSS`, `RULES_CSS`, `CHROME_CSS`, `THEME_CSS`, `THEME_TOKENS`. |
 | `@johnhenry/window-algebra/react` | `src/bindings/react.mjs` | `createReactBindings`. React is passed in, not imported. |
 | `@johnhenry/window-algebra/element` | `src/bindings/element.mjs` | `defineWindowAlgebraElement`, `defineCommandPaletteElement`, `attachStage`. |
-| `@johnhenry/window-algebra/explain` | `src/explain.mjs` | `inspectWindow`, `explainWindow`, `explainCommand`, `explainResult`, `describeReason`, `REASON_CODES`, `EXPLAIN_TOPICS`, `MESSAGES`. Opt-in: `createWindowManager({ explain })` installs `wm.inspect`/`explain`/`explainCommand`. |
+| `@johnhenry/window-algebra/explain` | `src/explain.mjs` | `inspectWindow`, `explainWindow`, `explainCommand`, `explainResult`, `inspectExtensions`, `describeReason`, `REASON_CODES`, `EXPLAIN_TOPICS`, `MESSAGES`. Opt-in: `createWindowManager({ explain })` installs `wm.inspect`/`explain`/`explainCommand`. |
 | `@johnhenry/window-algebra/package.json` | `package.json` | The manifest. |
 
 The root entry re-exports `geometry` as a namespace (`import { geometry } from "@johnhenry/window-algebra"`; `geometry.constrainSize(...)`) and re-exports `SIDES` from the positioner as `POPUP_SIDES`. The bindings are **not** re-exported from the root entry, so importing the root never pulls in binding code.
