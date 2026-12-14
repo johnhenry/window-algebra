@@ -272,6 +272,11 @@
           nodes.push(el);
         };
         const rows = [];
+        // wm.rect(): the numeric rectangle the library can know without a DOM read, or why there is none.
+        const resolvedNote = (id) => {
+          const geo = wm.rect(id, { stage: { width: root.clientWidth, height: root.clientHeight } });
+          return h("div", { style: { opacity: 0.7 }, "data-resolved": id }, geo.available ? `wm.rect: ${geo.source}` : `wm.rect: unavailable (${geo.reason})`);
+        };
         for (const win of Object.values(state.windows)) {
           const a = actual[win.id];
           const tiled = win.mode === "tiled" && win.role === "window";
@@ -288,7 +293,7 @@
             h("td", {}, win.id),
             h("td", {}, win.role === "window" ? win.mode : win.role),
             h("td", { class: "mono", title: asked ? `asked ${fmtRect(asked)}; constraints clamp to the stored placement` : "" }, req ? fmtRect(req) : "anchor", asked && !equalRects(asked, { ...req }) ? h("div", { style: { color: "var(--danger)" } }, `asked ${fmtRect(asked)}`) : ""),
-            h("td", { class: "mono" }, a ? fmtRect(a) : "—"),
+            h("td", { class: "mono" }, a ? fmtRect(a) : "—", resolvedNote(win.id)),
             h("td", { class: `num ${delta > 2 ? "bad" : ""}` }, delta === null ? "—" : String(delta)),
           ));
           // Report inside the card too.
@@ -477,14 +482,14 @@
         const win = wm.state.windows.notes;
         if (win?.mode !== "floating") return;
         const moved = translate(win.placement, root.clientWidth, 400);
-        wm.move("notes", moved.x, moved.y);
+        wm.move("notes", { x: moved.x, y: moved.y });
       };
       $("#clamp").onclick = () => {
         const stage = inset(rect(0, 0, root.clientWidth, root.clientHeight), 8);
         for (const win of Object.values(wm.state.windows)) {
           if (win.mode !== "floating" || win.role !== "window") continue;
           const next = clamp(win.placement, stage, { keepVisible: 60 });
-          if (!equalRects(next, win.placement)) wm.move(win.id, next.x, next.y);
+          if (!equalRects(next, win.placement)) wm.move(win.id, { x: next.x, y: next.y });
         }
       };
       $("#snap").onchange = (event) => {
@@ -495,7 +500,7 @@
         const before = commits;
         const win = wm.state.windows.notes;
         const t0 = performance.now();
-        for (let i = 0; i < 300; i++) wm.move("notes", win.placement.x + (i % 30), win.placement.y);
+        for (let i = 0; i < 300; i++) wm.move("notes", { x: win.placement.x + (i % 30), y: win.placement.y });
         const dispatchMs = performance.now() - t0;
         $("#stress-out").textContent = `300 dispatches in ${dispatchMs.toFixed(1)} ms, waiting for the frame…`;
         const report = () => {

@@ -56,8 +56,8 @@ test.describe("keyboard: floating windows", () => {
       const wm = window.wm;
       const id = Object.keys(wm.getState().windows)[0];
       wm.setMode(id, "floating");
-      wm.move(id, 100, 80);
-      wm.resize(id, 300, 200);
+      wm.move(id, { x: 100, y: 80 });
+      wm.resize(id, { width: 300, height: 200 });
       wm.focus(id);
       return id;
     });

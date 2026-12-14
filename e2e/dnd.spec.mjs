@@ -97,8 +97,8 @@ test.describe("floating windows with real pointer events", () => {
       const wm = window.wm;
       const id = wm.getState().workspaces[wm.getState().activeWorkspace].windows[0];
       wm.setMode(id, "floating");
-      wm.move(id, 120, 90);
-      wm.resize(id, 320, 220);
+      wm.move(id, { x: 120, y: 90 });
+      wm.resize(id, { width: 320, height: 220 });
       return id;
     });
     await settle(page);
