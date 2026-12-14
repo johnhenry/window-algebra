@@ -59,8 +59,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-ratio` | `layout/set-ratio` |
 | `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
 | `invalid-intent` | `window/move`, `window/resize` (a [gesture intent](./manager.md#gesture-intent) that is malformed) |
-| `policy-violation`, `incompatible-requirements`, `companion-not-floating`, `conflicting-companions` | the [geometry policy pipeline](./manager.md#geometry-policies) (`category` conflict, `detail` names the policies); a companion that does not exist is `unknown-window` (missing) |
-| `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw (`category` failed) |
+| `policy-violation`, `incompatible-requirements`, `companion-not-floating`, `conflicting-companions` | the [geometry policy pipeline](./manager.md#geometry-policies) (`category` conflict, `detail` names the policies). `policy-violation` is the only reason a failed `check` is rejected with; the check's own reason is `detail.reason`, so it can never shadow a built-in one. A companion that does not exist is `unknown-window` (missing); a companion whose stored geometry breaks a requirement carries `detail.companion` |
+| `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw, in any hook or while its answer was read (`category` failed; `detail.policy`, `detail.hook`) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
 | `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |

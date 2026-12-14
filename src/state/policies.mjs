@@ -5,8 +5,12 @@
  * Hosts register ordered policies instead of competing for the same command handler:
  *
  * - a **preference** (`kind: "preference"`, `prefer(rect, ctx)`) says where the window would like to be
- *   (grid snapping, edge magnets). Preferences carry a `weight`; they vote per field, the heaviest wins, a tie goes
- *   to the policy listed first. A preference can be skipped (`command.bypass`) and is overridden by a requirement.
+ *   (grid snapping, edge magnets). Preferences carry a `weight` and answer with a group of fields; answers are
+ *   taken heaviest first (a tie goes to the policy listed first) and an answer is accepted whole or not at all: it is
+ *   suppressed when one of its fields was already decided, with another value, by a heavier accepted answer. A
+ *   preference can be skipped (`command.bypass`) and is overridden by a requirement. The adapter's edge magnet is a
+ *   built-in preference named `magnet` (weight 1, listed after every host policy) that is active only for a command
+ *   carrying `magnet` data.
  * - a **requirement** (`kind: "requirement"`, `constrain(rect, ctx)` and/or `check(rect, ctx)`) must hold for the
  *   final geometry (stage bounds, a visibility rule). Requirements run after every preference, are repaired by
  *   `constrain` until they agree, and every `check` is run on the final proposal, so a later policy cannot undo one.
@@ -23,6 +27,7 @@ import { update } from "./update.mjs";
 import { edit } from "./outcome.mjs";
 import { inTiledBase } from "./queries.mjs";
 import { validIntent, implicitIntent } from "./gesture.mjs";
+import { magnetize, magnetizeResize } from "../interaction/snap.mjs";
 
 const FIELDS = Object.freeze(["x", "y", "width", "height"]);
 const MOVE_FIELDS = Object.freeze(["x", "y"]);
@@ -113,29 +118,63 @@ const sameFinite = (a, b) => FIELDS.every((field) => !finite(b[field]) || Object
  * are the policy's fault (`invalid-policy-result`); a field the proposal cannot change (a move's size, a
  * placement that is not a number) is ignored.
  */
-const readAnswer = (policy, answer, editable) => {
-  if (answer === undefined || answer === null) return {};
-  if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object with some of x, y, width, height, or nothing" });
-  const out = {};
-  for (const [field, value] of Object.entries(answer)) {
-    if (!FIELDS.includes(field)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, field });
-    if (value === undefined) continue;
-    if (!validValue(field, value)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, field, value: String(value) });
-    if (editable.includes(field)) out[field] = value;
-  }
-  return out;
-};
+const readAnswer = (policy, answer, editable, hook = "prefer") =>
+  guard(policy, hook, () => {
+    if (answer === undefined || answer === null) return {};
+    if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object with some of x, y, width, height, or nothing" });
+    const out = {};
+    for (const [field, value] of Object.entries(answer)) {
+      if (!FIELDS.includes(field)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, field });
+      if (value === undefined) continue;
+      if (!validValue(field, value)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, field, value: String(value) });
+      if (editable.includes(field)) out[field] = value;
+    }
+    return out;
+  });
 
-const call = (policy, hook, ...args) => {
+/** Run `fn`, which touches a policy's code or its answer (a getter can throw too): any failure that is not already a `PolicyFault` is `policy-threw`. */
+function guard(policy, hook, fn) {
   try {
-    return policy[hook](...args);
+    return fn();
   } catch (error) {
     if (error instanceof PolicyFault) throw error;
     throw new PolicyFault("policy-threw", "failed", { policy: policy.name, hook });
   }
-};
+}
+
+const call = (policy, hook, ...args) => guard(policy, hook, () => policy[hook](...args));
 
 const frozen = (rect) => Object.freeze({ ...rect });
+
+const copyDeep = (value) => {
+  if (Array.isArray(value)) return Object.freeze(value.map(copyDeep));
+  if (isObject(value)) return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyDeep(item)])));
+  return value;
+};
+
+const views = new WeakMap();
+const readonlyTraps = {
+  get(target, key) {
+    const value = Reflect.get(target, key);
+    if (value === null || typeof value !== "object") return value;
+    const own = Reflect.getOwnPropertyDescriptor(target, key);
+    return own && !own.configurable && !own.writable ? value : readonly(value);
+  },
+  set: () => false,
+  defineProperty: () => false,
+  deleteProperty: () => false,
+  setPrototypeOf: () => false,
+};
+/** A read-only view of `value` (lazily, so it costs nothing per command): a policy can read the caller's state and never change it. */
+const readonly = (value) => {
+  if (value === null || typeof value !== "object") return value;
+  let view = views.get(value);
+  if (!view) {
+    view = new Proxy(value, readonlyTraps);
+    views.set(value, view);
+  }
+  return view;
+};
 
 /** Run every requirement's check on `current`; throws the `PolicyFault` of the first that fails. */
 const verify = (current, ctx, requirements, editable) => {
@@ -146,14 +185,20 @@ const verify = (current, ctx, requirements, editable) => {
       verdict = call(policy, "check", frozen(current), ctx);
     } else {
       // A requirement with only `constrain` holds when its own repair leaves the rect alone.
-      const repaired = readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable);
+      const repaired = readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable, "constrain");
       verdict = FIELDS.every((field) => repaired[field] === undefined || Object.is(repaired[field], current[field]));
     }
-    const ok = verdict === true || verdict?.ok === true;
-    if (ok) continue;
-    const detail = { policy: policy.name, ...(isObject(verdict?.detail) ? verdict.detail : {}) };
+    const read = guard(policy, "check", () => {
+      const ok = verdict === true || verdict?.ok === true;
+      const reason = typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : undefined;
+      const given = isObject(verdict?.detail) ? { ...verdict.detail } : {};
+      return { ok, reason, given };
+    });
+    if (read.ok) continue;
+    const detail = { policy: policy.name, ...read.given };
     if (policy.constrain) throw new PolicyFault("incompatible-requirements", "conflict", { ...detail, policies: [policy.name, ...repairs.map((p) => p.name).filter((n) => n !== policy.name)] });
-    throw new PolicyFault(typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : "policy-violation", "conflict", detail);
+    // A check names its own reason in `detail.reason`; the rejection's reason stays the stable `policy-violation`.
+    throw new PolicyFault("policy-violation", "conflict", read.reason === undefined ? detail : { ...detail, reason: read.reason });
   }
 };
 
@@ -170,7 +215,7 @@ const settle = (rect, ctx, requirements, editable) => {
   for (let pass = 0; pass <= repairs.length; pass += 1) {
     moved = [];
     for (const policy of repairs) {
-      const next = { ...current, ...readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable) };
+      const next = { ...current, ...readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable, "constrain") };
       let changed = false;
       for (const field of FIELDS) {
         if (!Object.is(next[field], current[field])) {
@@ -195,33 +240,78 @@ const bypassOf = (command) => {
   return { all: false, names: new Set() };
 };
 
+const MAGNET = "magnet";
+
+/** The magnet data a command carries (`{ distance, targets }`), or null when it has none that is usable. */
+const magnetOf = (command) => {
+  const magnet = command?.magnet;
+  if (!isObject(magnet) || !finite(magnet.distance) || !(magnet.distance > 0) || !Array.isArray(magnet.targets)) return null;
+  return magnet;
+};
+
+const FLIP = { e: "w", w: "e", ne: "nw", nw: "ne", se: "sw", sw: "se" };
+
+/**
+ * The built-in edge magnet: a preference (weight 1, listed after every host policy) that pulls the proposal's edges onto
+ * the edges of `command.magnet.targets` (rects in the window's own coordinates) within `command.magnet.distance`. It
+ * answers only when something snapped, and only for a move or a resize with a grabbed edge.
+ */
+const magnetPrefer = (rect, ctx) => {
+  const { distance, targets } = ctx.command.magnet;
+  const others = targets.filter((target) => isObject(target) && FIELDS.every((field) => finite(target[field])));
+  if (!others.length) return null;
+  let next;
+  if (ctx.kind === "move") {
+    next = magnetize(pick(rect, FIELDS), others, { magnet: distance });
+  } else if (ctx.kind === "resize" && ctx.intent.edge && ctx.intent.edge !== "pinch") {
+    // The grabbed edge is physical; `rect` is in the window's own coordinates, where an rtl stage is mirrored.
+    const edge = ctx.intent.direction === "rtl" ? ctx.intent.edge.replace(/[ew]/, (side) => FLIP[side]) : ctx.intent.edge;
+    next = magnetizeResize(pick(rect, FIELDS), others, edge, { magnet: distance });
+  } else {
+    return null;
+  }
+  const answer = {};
+  for (const field of ctx.kind === "move" ? MOVE_FIELDS : FIELDS) if (!Object.is(next[field], rect[field])) answer[field] = next[field];
+  return Object.keys(answer).length ? answer : null;
+};
+
 /** Build the extension handlers that run the pipeline. */
 export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
   const policies = normalizePolicies(given);
-  const preferences = policies.filter((policy) => policy.kind === "preference");
-  const requirements = policies.filter((policy) => policy.kind === "requirement");
+  if (policies.some((policy) => policy.name === MAGNET)) throw new TypeError(`Geometry policy name "${MAGNET}" is reserved for the built-in edge magnet.`);
+  const builtin = Object.freeze({ name: MAGNET, kind: "preference", order: policies.length, weight: 1, prefer: magnetPrefer });
+  const everything = Object.freeze([...policies, builtin]);
   /** The command through whatever would have handled it without the pipeline (the built-in, or the host's own). */
   const base = (state, command) => update(state, command, inner);
-  const asOut = (result, policiesInfo) => ({ state: result.state, events: result.events, effects: result.effects, edits: result.edits ?? [], policies: policiesInfo });
+  const asOut = (result, policiesInfo) => ({ state: result.state, events: result.events, effects: result.effects, edits: result.edits ?? [], ...(policiesInfo === undefined ? {} : { policies: policiesInfo }) });
   const rejection = (state, command, fault, info) => ({
     state,
     events: [{ type: "command/rejected", command: command.type, id: command.id, reason: fault.reason, category: fault.category, ...(fault.detail === undefined ? {} : { detail: fault.detail }) }],
     effects: [],
     policies: info,
   });
+  const orderOf = (name) => everything.find((p) => p.name === name).order;
 
   const handler = (state, command) => {
-    const skipped = (reason) => asOut(base(state, command), { kind: undefined, effective: [], suppressed: policies.map((p) => ({ name: p.name, kind: p.kind, reason })), bypassed: reason });
-    const win = state.windows[command.id];
+    // No policy and no magnet data: the pipeline has no opinion, and the command is exactly what it would have been.
+    const magnet = magnetOf(command);
+    if (policies.length === 0 && !magnet) return asOut(base(state, command));
+    const candidates = magnet ? everything : policies;
+    const skipped = (reason) => asOut(base(state, command), { kind: undefined, effective: [], suppressed: candidates.map((p) => ({ name: p.name, kind: p.kind, reason })), bypassed: reason });
+    const win = Object.hasOwn(state.windows, command.id) ? state.windows[command.id] : undefined;
     // Anything the built-in handler would refuse is its to refuse (unknown window, invalid values, bad intent).
-    if (!win) return skipped("not-floating");
+    if (!win) return skipped("missing");
     if (command.intent !== undefined && !validIntent(command.intent)) return skipped("invalid-intent");
     for (const field of FIELDS) if (command[field] !== undefined && command[field] !== null && !(validValue(field, command[field]) || (command[field] === "center" && !isExtentField(field)))) return skipped("invalid-geometry");
-    const intent = command.intent ?? implicitIntent(command);
-    // Tiled windows are positioned by their layout, and a cancel puts the window back exactly where it was.
+    const given = command.intent ?? implicitIntent(command);
+    // A cancel (or any restore) puts windows back exactly where they were: no policy is consulted.
+    if (given.phase === "cancel" || given.phase === "restore") return restoring(state, command, skipped);
+    // Tiled windows are positioned by their layout.
     if (command.type !== "window/detach" && inTiledBase(state, win)) return skipped("tiled");
-    if (intent.phase === "cancel") return skipped("cancel");
 
+    // What a policy is told is a copy: the logged command and the caller's state can never be changed from a policy.
+    const frozenCommand = copyDeep(command);
+    const intent = frozenCommand.intent ?? copyDeep(given);
     const kind = kindOf(command, intent);
     const editable = kind === "move" ? MOVE_FIELDS : FIELDS;
     const current = pick(win.placement, FIELDS);
@@ -229,72 +319,71 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
     const start = { ...current, ...requested };
     // A field the command sets to something that is not a number ("center", a CSS length) is closed to policies.
     for (const field of FIELDS) if (command[field] !== undefined && command[field] !== null && !finite(command[field])) delete start[field];
-    // Fields that are not numbers ("center", a CSS length) stay as they are: no policy can reason about them.
     const open = editable.filter((field) => finite(start[field]));
-    const ctx = Object.freeze({ state, id: win.id, window: win, kind, intent, command, current: frozen(current), requested: frozen(start) });
+    const view = readonly(state);
+    const ctx = Object.freeze({ state: view, id: win.id, window: readonly(win), kind, intent, command: frozenCommand, current: frozen(current), requested: frozen(start) });
 
     const { all, names } = bypassOf(command);
     const suppressed = [];
     const active = [];
-    for (const policy of policies) {
-      if (policy.kind === "preference" && (all || names.has(policy.name))) {
-        suppressed.push({ name: policy.name, kind: policy.kind, reason: "bypassed" });
-      } else if (policy.applies && !call(policy, "applies", ctx)) {
-        suppressed.push({ name: policy.name, kind: policy.kind, reason: "not-applicable" });
-      } else {
-        active.push(policy);
-      }
-    }
-    // Requirements always hold: a bypass that names one (or `true`, which means every preference) never reaches it.
-    const refusedBypass = policies.filter((policy) => policy.kind === "requirement" && names.has(policy.name)).map((policy) => policy.name);
-
-    let info = { kind, phase: intent.phase, effective: [], suppressed, ...(refusedBypass.length ? { refusedBypass } : {}) };
+    let info = { kind, phase: intent.phase, effective: [], suppressed };
     try {
-      // Preferences vote per field on the proposal as requested; the heaviest wins, a tie goes to the earlier one.
-      const votes = new Map();
-      const entries = new Map();
+      for (const policy of candidates) {
+        if (policy.kind === "preference" && (all || names.has(policy.name))) {
+          suppressed.push({ name: policy.name, kind: policy.kind, reason: "bypassed" });
+        } else if (policy.applies && !call(policy, "applies", ctx)) {
+          suppressed.push({ name: policy.name, kind: policy.kind, reason: "not-applicable" });
+        } else {
+          active.push(policy);
+        }
+      }
+      // Requirements always hold: a bypass that names one (or `true`, which means every preference) never reaches it.
+      const refusedBypass = policies.filter((policy) => policy.kind === "requirement" && names.has(policy.name)).map((policy) => policy.name);
+      if (refusedBypass.length) info = { ...info, refusedBypass };
+      const reqs = active.filter((p) => p.kind === "requirement");
+
+      // Preferences answer with a group of fields. Answers are taken heaviest first (a tie goes to the policy listed
+      // first); one is accepted whole unless a field of it was already decided, with another value, by a heavier
+      // accepted answer, in which case the whole answer is suppressed. An answer that wants the requested value votes too.
+      const answers = [];
       for (const policy of active.filter((p) => p.kind === "preference")) {
-        const answer = readAnswer(policy, call(policy, "prefer", frozen(start), ctx), open);
-        entries.set(policy.name, { policy, voted: [], won: {} });
-        for (const [field, value] of Object.entries(answer)) {
-          if (Object.is(value, start[field])) continue;
-          entries.get(policy.name).voted.push(field);
-          const list = votes.get(field) ?? [];
-          list.push({ policy, value });
-          votes.set(field, list);
-        }
+        const answer = readAnswer(policy, call(policy, "prefer", frozen(start), ctx), open, "prefer");
+        if (Object.keys(answer).length) answers.push({ policy, answer });
       }
-      let proposal = { ...start };
+      answers.sort((a, b) => b.policy.weight - a.policy.weight || a.policy.order - b.policy.order);
+      const decided = {};
       const lost = [];
-      for (const [field, list] of votes) {
-        const winner = list.reduce((best, vote) => (vote.policy.weight > best.policy.weight ? vote : best));
-        proposal[field] = winner.value;
-        entries.get(winner.policy.name).won[field] = winner.value;
-        for (const vote of list) {
-          if (vote === winner) continue;
-          // A policy that asked for the winning value agrees with it; only a different value is outweighed.
-          if (Object.is(vote.value, winner.value)) entries.get(vote.policy.name).won[field] = vote.value;
-          else lost.push({ name: vote.policy.name, field, by: winner.policy.name });
+      const accepted = [];
+      for (const entry of answers) {
+        const clash = Object.entries(entry.answer).find(([field, value]) => field in decided && !Object.is(decided[field].value, value));
+        if (clash) {
+          lost.push({ name: entry.policy.name, fields: Object.keys(entry.answer), by: decided[clash[0]].policy.name });
+          continue;
         }
+        for (const [field, value] of Object.entries(entry.answer)) decided[field] ??= { value, policy: entry.policy };
+        accepted.push(entry);
       }
+      const proposal = { ...start, ...Object.fromEntries(Object.entries(decided).map(([field, item]) => [field, item.value])) };
 
-      const settled = settle(proposal, ctx, active.filter((p) => p.kind === "requirement"), open);
-      let final = settled.rect;
+      const settled = settle(proposal, ctx, reqs, open);
+      const final = settled.rect;
 
-      // A preference whose winning value did not survive the requirements is suppressed, naming the requirement.
-      for (const entry of entries.values()) {
-        const kept = Object.keys(entry.won).filter((field) => Object.is(final[field], entry.won[field]));
-        const overridden = Object.keys(entry.won).filter((field) => !kept.includes(field));
-        const outweighed = lost.filter((l) => l.name === entry.policy.name);
-        if (overridden.length) for (const field of overridden) suppressed.push({ name: entry.policy.name, kind: "preference", reason: "overridden", fields: [field], by: settled.changedBy[field] });
-        for (const l of outweighed) suppressed.push({ name: l.name, kind: "preference", reason: "outweighed", fields: [l.field], by: l.by });
-        info.effective.push({ name: entry.policy.name, kind: "preference", weight: entry.policy.weight, fields: kept });
+      // A preference whose accepted value did not survive the requirements is suppressed, naming the requirement.
+      for (const entry of accepted) {
+        const kept = Object.keys(entry.answer).filter((field) => Object.is(final[field], entry.answer[field]));
+        for (const field of Object.keys(entry.answer)) {
+          if (!kept.includes(field)) suppressed.push({ name: entry.policy.name, kind: "preference", reason: "overridden", fields: [field], by: settled.changedBy[field] });
+        }
+        info.effective.push({ name: entry.policy.name, kind: "preference", weight: entry.policy.weight, fields: kept.filter((field) => !Object.is(final[field], start[field])) });
       }
-      for (const policy of active.filter((p) => p.kind === "requirement")) {
+      for (const entry of lost) suppressed.push({ name: entry.name, kind: "preference", reason: "outweighed", fields: entry.fields, by: entry.by });
+      // A preference that answered nothing (or nothing that was changeable) still took part: listed, with no fields.
+      for (const policy of active) if (policy.kind === "preference" && !answers.some((entry) => entry.policy === policy)) info.effective.push({ name: policy.name, kind: "preference", weight: policy.weight, fields: [] });
+      for (const policy of reqs) {
         info.effective.push({ name: policy.name, kind: "requirement", fields: Object.keys(settled.changedBy).filter((field) => settled.changedBy[field] === policy.name && !Object.is(final[field], start[field])) });
       }
-      info.effective.sort((a, b) => policies.find((p) => p.name === a.name).order - policies.find((p) => p.name === b.name).order);
-      suppressed.sort((a, b) => policies.find((p) => p.name === a.name).order - policies.find((p) => p.name === b.name).order);
+      info.effective.sort((a, b) => orderOf(a.name) - orderOf(b.name));
+      suppressed.sort((a, b) => orderOf(a.name) - orderOf(b.name));
 
       // Companions: edits to other windows, derived from the final rect, validated by the same requirements.
       const companions = new Map();
@@ -303,12 +392,12 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
         const answer = call(policy, "companions", frozen(final), ctx);
         if (answer === undefined || answer === null) continue;
         if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object keyed by window id" });
-        for (const [id, patch] of Object.entries(answer)) {
+        for (const [id, patch] of guard(policy, "companions", () => Object.entries(answer))) {
           if (id === win.id) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, id, reason: "a companion cannot be the window being edited" });
           const other = Object.hasOwn(state.windows, id) ? state.windows[id] : undefined;
           if (!other) throw new PolicyFault("unknown-window", "missing", { policy: policy.name, id });
           if (inTiledBase(state, other)) throw new PolicyFault("companion-not-floating", "conflict", { policy: policy.name, id });
-          const fields = readAnswer(policy, patch, FIELDS);
+          const fields = readAnswer(policy, patch, FIELDS, "companions");
           const entry = companions.get(id) ?? { values: {}, by: {} };
           for (const [field, value] of Object.entries(fields)) {
             if (field in entry.values && !Object.is(entry.values[field], value)) throw new PolicyFault("conflicting-companions", "conflict", { id, field, policies: [entry.by[field], policy.name] });
@@ -318,15 +407,16 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
           companions.set(id, entry);
         }
       }
-      const reqs = active.filter((p) => p.kind === "requirement");
       const extra = [];
       for (const [id, entry] of companions) {
         const other = state.windows[id];
         const cur = pick(other.placement, FIELDS);
         const wanted = { ...cur, ...entry.values };
-        const cctx = Object.freeze({ ...ctx, id, window: other, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: win.id }) });
-        const ended = settle(wanted, cctx, reqs, FIELDS.filter((field) => finite(wanted[field]))).rect;
-        extra.push({ id, current: cur, final: ended, requested: entry.values });
+        // The companion's own edit kind: a resize when its size changes, else a move.
+        const ckind = FIELDS.some((field) => isExtentField(field) && finite(wanted[field]) && !Object.is(wanted[field], cur[field])) ? "resize" : "move";
+        const cctx = Object.freeze({ ...ctx, id, window: readonly(other), kind: ckind, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: win.id }) });
+        const ended = withCompanion(id, () => settle(wanted, cctx, reqs, FIELDS.filter((field) => finite(wanted[field]))).rect);
+        extra.push({ id, current: cur, final: ended, requested: entry.values, ctx: cctx });
       }
 
       // Hand the settled proposal to the command handler: the command's own fields plus whatever a policy changed.
@@ -344,8 +434,9 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
       // The command handler may still change the geometry (a window's size limits, rule-applied or its own): the
       // requirements hold for what was actually stored, not only for what was proposed.
       const stored = pick(next.windows[win.id].placement, FIELDS);
-      if (!sameFinite(stored, final)) verify({ ...final, ...stored }, Object.freeze({ ...ctx, stored: true }), active.filter((p) => p.kind === "requirement"), open);
-      for (const field of sent) edits.push(edit(win.id, field, field in requested ? requested[field] : current[field], next.windows[win.id].placement[field]));
+      if (!sameFinite(stored, final)) verify({ ...final, ...stored }, Object.freeze({ ...ctx, stored: true }), reqs, open);
+      // A detach edits only what it was asked for: the position a tiled window floats at is not a request.
+      for (const field of kind === "detach" ? sent.filter((f) => f in requested) : sent) edits.push(edit(win.id, field, field in requested ? requested[field] : current[field], next.windows[win.id].placement[field]));
       for (const item of extra) {
         const changed = FIELDS.filter((field) => finite(item.final[field]) && !Object.is(item.final[field], item.current[field]));
         if (changed.length === 0) continue;
@@ -355,6 +446,9 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
         next = step.state;
         events.push(...step.events);
         effects.push(...step.effects);
+        // The companion's own size limits may have moved what was stored: the requirements hold for that too, or nothing is kept.
+        const kept = pick(next.windows[item.id].placement, FIELDS);
+        if (!sameFinite(kept, item.final)) withCompanion(item.id, () => verify({ ...item.final, ...kept }, Object.freeze({ ...item.ctx, stored: true }), reqs, FIELDS.filter((field) => finite(kept[field]))));
         for (const field of changed) edits.push(edit(item.id, field, field in item.requested ? item.requested[field] : item.current[field], next.windows[item.id].placement[field]));
       }
       info = { ...info, companions: extra.map((item) => item.id) };
@@ -365,6 +459,25 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
     }
   };
 
+  /** A cancel or restore: the primary window goes back, and so does every window in `command.restore`, as one command. */
+  const restoring = (state, command, skipped) => {
+    const out = skipped(command.intent?.phase ?? "cancel");
+    if (!isObject(command.restore) || out.events.some((event) => event.type === "command/rejected")) return out;
+    let next = out.state;
+    const events = [...out.events];
+    const effects = [...out.effects];
+    for (const [id, rect] of Object.entries(command.restore)) {
+      // A window that was closed during the gesture has nothing to go back to.
+      if (id === command.id || !Object.hasOwn(next.windows, id)) continue;
+      const step = isObject(rect) ? base(next, { type: "window/resize", id, ...pick(rect, FIELDS) }) : { ok: false, events: [{ type: "command/rejected", command: command.type, id, reason: "invalid-geometry", category: "invalid" }] };
+      if (!step.ok) return { state, events: step.events.map((event) => ({ ...event, detail: { ...(event.detail ?? {}), companion: id } })), effects: [], policies: out.policies };
+      next = step.state;
+      events.push(...step.events);
+      effects.push(...step.effects);
+    }
+    return { state: next, events, effects, edits: out.edits, policies: out.policies };
+  };
+
   return Object.freeze({
     policies,
     /** Extension handlers (`{ "window/move": …, "window/resize": …, "window/detach": … }`) for `update`, `batch`, `replay` and `createWindowManager`. */
@@ -372,3 +485,13 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
     describe: () => describePolicies(policies),
   });
 };
+
+/** Run `fn`; a requirement fault it throws names the companion window it was about. */
+function withCompanion(id, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof PolicyFault) error.detail = { ...(error.detail ?? {}), companion: id };
+    throw error;
+  }
+}

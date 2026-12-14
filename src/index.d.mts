@@ -39,7 +39,7 @@ import type {
   WorkspaceInput,
   WorkspaceRecord,
 } from "./types/state.mjs";
-import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand, GestureIntent, GesturePhase, GestureKind, GestureSource } from "./types/commands.mjs";
+import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand, GestureIntent, GesturePhase, GestureKind, GestureSource, GestureEdge, MagnetData } from "./types/commands.mjs";
 import type { Effect, Event, ManagerEvent, UpdateEvent } from "./types/events.mjs";
 import type { PresentationContext, RenderNode } from "./types/render.mjs";
 import type { Disposer } from "./types/lifecycle.mjs";
@@ -281,13 +281,13 @@ export interface ResultOptions {
 export interface PolicyReport {
   /** `move`, `resize`, `snap` or `detach`; absent when the pipeline stood aside (`bypassed` says why). */
   kind?: "move" | "resize" | "snap" | "detach";
-  phase?: "start" | "update" | "commit" | "cancel";
+  phase?: GesturePhase;
   /** Policies that took part: a preference's `fields` are the ones whose winning value survived, a requirement's the ones it changed. */
   effective: { name: string; kind: PolicyKind; weight?: number; fields: string[] }[];
   /** Policies that did not shape the result, and why. */
-  suppressed: { name: string; kind: PolicyKind; reason: "bypassed" | "not-applicable" | "outweighed" | "overridden" | "tiled" | "cancel" | "invalid-intent" | "invalid-geometry" | "not-floating"; by?: string; fields?: string[] }[];
-  /** Set when no policy was consulted: the window is tiled, or the phase is `cancel`. */
-  bypassed?: "tiled" | "cancel" | "invalid-intent" | "invalid-geometry" | "not-floating";
+  suppressed: { name: string; kind: PolicyKind; reason: "bypassed" | "not-applicable" | "outweighed" | "overridden" | "tiled" | "cancel" | "restore" | "invalid-intent" | "invalid-geometry" | "missing"; by?: string; fields?: string[] }[];
+  /** Set when no policy was consulted: the window is tiled or unknown, or the phase is `cancel` or `restore`. */
+  bypassed?: "tiled" | "cancel" | "restore" | "invalid-intent" | "invalid-geometry" | "missing";
   /** Requirements a `bypass` named; they cannot be skipped. */
   refusedBypass?: string[];
   /** Other windows edited atomically with this one. */
@@ -848,19 +848,21 @@ export type PolicyKind = "preference" | "requirement";
 export type ProposedRect = Partial<Rect>;
 /** What a policy is told about the proposal. */
 export interface PolicyContext {
-  state: State;
+  /** A read-only view of the caller's state: writing to it throws (the policy faults). */
+  state: Readonly<State>;
   /** The window being edited (or, for a companion, the companion). */
   id: string;
-  window: WindowRecord;
+  window: Readonly<WindowRecord>;
   kind: "move" | "resize" | "snap" | "detach";
   /** The command's intent, or a programmatic `commit` when it carried none. */
-  intent: GestureIntent | { kind: "move" | "resize"; phase: "commit"; source: "programmatic"; implicit: true };
-  command: Command;
+  intent: Readonly<GestureIntent> | { readonly kind: "move" | "resize"; readonly phase: "commit"; readonly source: "programmatic"; readonly implicit: true };
+  /** A frozen copy of the command: the logged one can never be changed from a policy. */
+  command: Readonly<Command>;
   /** The numeric placement before the command. */
   current: Readonly<ProposedRect>;
   /** The proposal before any policy. */
   requested: Readonly<ProposedRect>;
-  /** Set when the policy is validating a companion edit; `of` is the primary window. */
+  /** For a companion edit `kind` is the companion's own: `resize` when its size changes, else `move`. Set when the policy is validating a companion edit; `of` is the primary window. */
   companion?: { of: string };
   /** Set when a requirement is re-checked on what the command handler stored (after size limits). */
   stored?: true;
@@ -908,10 +910,10 @@ export const PIPELINE_COMMANDS: readonly ["window/move", "window/resize", "windo
 export const GESTURE_PHASES: readonly GesturePhase[];
 export const GESTURE_KINDS: readonly GestureKind[];
 export const GESTURE_SOURCES: readonly GestureSource[];
-export const RESIZE_EDGES: readonly ResizeEdge[];
+export const RESIZE_EDGES: readonly GestureEdge[];
 export function validIntent(intent: unknown): intent is GestureIntent;
-export function createGestureIntent(options: { id?: string; kind: GestureKind; phase?: GesturePhase; edge?: ResizeEdge; origin?: object; source?: GestureSource; direction?: "ltr" | "rtl" }): GestureIntent;
-export function logicalSides(edge: ResizeEdge | undefined, direction?: "ltr" | "rtl"): { inline?: "start" | "end"; block?: "start" | "end" } | undefined;
+export function createGestureIntent(options: { id?: string; kind: GestureKind; phase?: GesturePhase; edge?: GestureEdge; origin?: Partial<Placement>; source?: GestureSource; direction?: "ltr" | "rtl" }): GestureIntent;
+export function logicalSides(edge: GestureEdge | undefined, direction?: "ltr" | "rtl"): { inline?: "start" | "end"; block?: "start" | "end" } | undefined;
 
 /** A callback result that is not a promise: an async callback is a type error (and a run-time `TypeError`). */
 export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;

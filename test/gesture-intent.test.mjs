@@ -78,8 +78,9 @@ describe("the intent value", () => {
     assert.deepEqual(logicalSides("e", "rtl"), { inline: "start" });
     assert.deepEqual(logicalSides("se", "rtl"), { inline: "start", block: "end" });
     assert.equal(logicalSides(undefined), undefined);
-    assert.deepEqual(GESTURE_PHASES, ["start", "update", "commit", "cancel"]);
-    assert.equal(RESIZE_EDGES.length, 8);
+    assert.deepEqual(GESTURE_PHASES, ["start", "update", "commit", "cancel", "restore"]);
+    assert.deepEqual(RESIZE_EDGES, ["n", "s", "e", "w", "ne", "nw", "se", "sw", "pinch"]);
+    assert.deepEqual(logicalSides("pinch"), {}, "a pinch grabs no single edge");
     assert.throws(() => createGestureIntent({ kind: "tilt", phase: "start" }), TypeError);
     assert.equal(validIntent({ kind: "move", phase: "later" }), false);
     assert.equal(validIntent("move"), false);
@@ -228,7 +229,7 @@ describe("every resize handle", () => {
     se: { x: 200, y: 150, width: 140, height: 90 },
     sw: { x: 220, y: 150, width: 100, height: 90 },
   };
-  for (const edge of RESIZE_EDGES) {
+  for (const edge of RESIZE_EDGES.filter((e) => e !== "pinch")) {
     test(`resize-${edge}: edge, logical sides, phases and geometry`, () => {
       const t = setup();
       const grab = { x: edge.includes("e") ? 320 : edge.includes("w") ? 200 : 260, y: edge.includes("s") ? 230 : edge.includes("n") ? 150 : 190 };

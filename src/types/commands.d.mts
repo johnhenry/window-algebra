@@ -13,6 +13,7 @@ import type {
   LayoutSpec,
   Mode,
   Placement,
+  Rect,
   Role,
   Rule,
 } from "./state.mjs";
@@ -32,12 +33,12 @@ export interface CommandMeta {
 }
 
 /** The phases of a floating gesture. They are a field of the geometry commands, never commands of their own. */
-export type GesturePhase = "start" | "update" | "commit" | "cancel";
+export type GesturePhase = "start" | "update" | "commit" | "cancel" | "restore";
 /** `snap` is a zone or magnet commit: a resize that a snap path proposed. */
 export type GestureKind = "move" | "resize" | "snap";
 export type GestureSource = "mouse" | "touch" | "pen" | "keyboard" | "programmatic";
-/** The grabbed edge or corner of a resize, as a physical compass point on screen. */
-type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+/** The grabbed edge or corner of a resize, as a physical compass point on screen; `"pinch"` is a two-finger pinch (no single edge, no logical sides). */
+export type GestureEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw" | "pinch";
 /**
  * Why a floating window is changing shape: carried on `window/move` and `window/resize` by the adapters (and by any
  * host), read by geometry handlers and policies. A command without one is a single programmatic step.
@@ -48,13 +49,19 @@ export interface GestureIntent {
   kind: GestureKind;
   phase: GesturePhase;
   /** The edge or corner a resize grabbed (physical). */
-  edge?: ResizeEdge;
+  edge?: GestureEdge;
   /** The sides `edge` is on in the writing direction (the physical east edge is the inline-start one under `rtl`). */
   logical?: { inline?: "start" | "end"; block?: "start" | "end" };
   /** The placement the window had when the gesture began, as stored (unmirrored; `x` is from the inline-start edge). */
-  origin?: Record<string, unknown>;
+  origin?: Partial<Placement>;
   source?: GestureSource;
   direction?: "ltr" | "rtl";
+}
+
+/** What the adapter hands the pipeline's built-in edge magnet: the edges to snap onto, and how close counts (stage units). */
+export interface MagnetData {
+  distance: number;
+  targets: Rect[];
 }
 
 // ------------------------------------------------------------------ windows: lifecycle and focus
@@ -132,6 +139,10 @@ export interface WindowMove extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
+  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  restore?: Record<string, Partial<Placement>>;
+  /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
+  magnet?: MagnetData;
   /** Pixels or `"center"`. Under `rtl` `x` is measured from the right edge. */
   x?: number | "center";
   y?: number | "center";
@@ -143,6 +154,10 @@ export interface WindowResize extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
+  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  restore?: Record<string, Partial<Placement>>;
+  /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
+  magnet?: MagnetData;
   width?: number;
   height?: number;
   x?: number | "center";

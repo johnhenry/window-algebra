@@ -35,7 +35,8 @@
  */
 import { createDrag, updateDrag, createResize, updateResize } from "../interaction/drag.mjs";
 import { dropTargetAt, zoneRect } from "../interaction/drop.mjs";
-import { snapZoneAt, snapZoneRect, magnetize, magnetizeResize } from "../interaction/snap.mjs";
+import { snapZoneAt, snapZoneRect } from "../interaction/snap.mjs";
+import { trackGesture, noteResult, restoreOf } from "./gesture-restore.mjs";
 import { isBlocked, isVisible, inTiledBase, outputActiveWorkspace, boundsOf } from "../state/queries.mjs";
 import { update } from "../state/update.mjs";
 import { createGestureIntent } from "../state/gesture.mjs";
@@ -437,6 +438,23 @@ export const attachInput = (options) => {
       if (r) rects.push(r);
     }
     return rects;
+  };
+
+  /**
+   * The `magnet` field of a floating move or resize: the distance (stage units) and the edges of everything it can
+   * attract to, in the window's own coordinates. Present only when `config.snap.magnet` is on; the geometry pipeline's
+   * built-in `magnet` preference does the snapping.
+   */
+  const magnetOf = (state, session) => {
+    const snapCfg = snapConfigOf(state);
+    if (!(snapCfg.magnet > 0)) return {};
+    return { magnet: { distance: snapCfg.magnet, targets: otherRects(state, session.id, session.geometry).map(mirrorRect) } };
+  };
+  /** Dispatch a floating gesture's command, remembering which windows a policy moved along with it. */
+  const gestureDispatch = (session, command) => {
+    const out = dispatch(command);
+    noteResult(session.track, out);
+    return out;
   };
 
   /** The workspace target under the pointer, anywhere on the page. */
@@ -1035,6 +1053,27 @@ export const attachInput = (options) => {
 
   // ------------------------------------------------------------ floating gestures
 
+  /**
+   * The command that puts a floating gesture's window back where it began, together with every window a policy moved
+   * along with it (`restore`): one command, so one log entry and one replay, never a partial undo. `phase` is `cancel`
+   * (the user cancelled, or a commit was refused) or `restore` (the window left for another workspace).
+   */
+  const putBackCommand = (session, phase = "cancel") => {
+    const all = ["x", "y", "width", "height"];
+    const restore = restoreOf(session.track, getState());
+    const geometry = session.kind === "resize" ? { type: "window/resize", id: session.id, ...geometryOf(session.id, all), ...pickNumbers(session.start, all) } : { type: "window/move", id: session.id, x: session.start.x, y: session.start.y };
+    return { ...geometry, gesture: session.token, intent: gestureIntent(session, phase), ...(restore ? { restore } : {}) };
+  };
+  /** Send a gesture's commit; a commit the manager refuses (a requirement, a policy) puts everything back as a cancel. */
+  const sendCommit = (session, command) => {
+    const out = send(command);
+    if (out && out.ok === false) {
+      send(putBackCommand(session, "cancel"));
+      return false;
+    }
+    return true;
+  };
+
   const endGesture = (commit) => {
     const session = gesture;
     gesture = null;
@@ -1049,9 +1088,9 @@ export const attachInput = (options) => {
       const all = ["x", "y", "width", "height"];
       if (commit) {
         // The commit phase lets a policy settle the final geometry (snap on release); it changes nothing otherwise.
-        send({ type: "window/resize", id: session.id, ...geometryOf(session.id, all), gesture: session.token, intent: gestureIntent(session, "commit") });
+        sendCommit(session, { type: "window/resize", id: session.id, ...geometryOf(session.id, all), gesture: session.token, intent: gestureIntent(session, "commit") });
       } else {
-        send({ type: "window/resize", id: session.id, ...geometryOf(session.id, all), ...pickNumbers(session.start, all), gesture: session.token, intent: gestureIntent(session, "cancel") });
+        send(putBackCommand(session));
         say("Resize cancelled.");
       }
       return;
@@ -1063,19 +1102,23 @@ export const attachInput = (options) => {
     endVisuals(session, Boolean(drop));
     if (!commit) {
       // Escape or pointercancel: put the window back, within the same gesture (one undo step).
-      if (session.moved) send({ type: "window/move", id: session.id, x: session.start.x, y: session.start.y, gesture: session.token, intent: gestureIntent(session, "cancel") });
+      if (session.moved) send(putBackCommand(session));
       say("Drag cancelled.");
       return;
     }
     if (!drop) {
-      if (session.moved) send({ type: "window/move", id: session.id, ...geometryOf(session.id, ["x", "y"]), gesture: session.token, intent: gestureIntent(session, "commit") });
+      if (session.moved) sendCommit(session, { type: "window/move", id: session.id, ...geometryOf(session.id, ["x", "y"]), gesture: session.token, intent: gestureIntent(session, "commit") });
       return;
     }
     // Across workspaces the window keeps its place; into the layout it keeps its floating size.
-    if (drop.type === "workspace") {
-      send({ type: "window/move", id: session.id, x: session.start.x, y: session.start.y, gesture: session.token, intent: gestureIntent(session, "cancel") });
+    if (drop.type === "workspace") send(putBackCommand(session, "restore"));
+    for (const command of commands) {
+      // A refused snap or drop leaves the window where the last move put it: put it back, companions included.
+      if (send({ ...command, gesture: session.token })?.ok === false) {
+        send(putBackCommand(session));
+        break;
+      }
     }
-    for (const command of commands) send({ ...command, gesture: session.token });
   };
 
   // ------------------------------------------------------------ pointer stream
@@ -1157,6 +1200,8 @@ export const attachInput = (options) => {
           start: { ...win.placement },
           source: sourceOf(event),
           pointerId: event.pointerId,
+          track: trackGesture(state, id),
+          captureEl: handle,
           intent: null,
           key: undefined,
           visuals: null,
@@ -1170,6 +1215,8 @@ export const attachInput = (options) => {
           start: { ...win.placement },
           source: sourceOf(event),
           pointerId: event.pointerId,
+          track: trackGesture(state, id),
+          captureEl: handle,
         };
       } else {
         return;
@@ -1214,11 +1261,10 @@ export const attachInput = (options) => {
         const state = getState();
         const win = state.windows[gesture.id];
         const raw = updateDrag(gesture.op, pointer, { snap });
-        const snapCfg = snapConfigOf(state);
         const moved = { ...raw, width: win?.placement.width ?? 0, height: win?.placement.height ?? 0 };
-        const magnetized = snapCfg.magnet > 0 ? magnetize(moved, otherRects(state, gesture.id, gesture.geometry), snapCfg) : moved;
-        const placed = mirrorRect(magnetized); // physical -> the window's own (inline-start) x
-        dispatch({ type: "window/move", id: gesture.id, x: placed.x, y: placed.y, gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
+        const placed = mirrorRect(moved); // physical -> the window's own (inline-start) x
+        // The edge magnet is a built-in preference of the geometry pipeline: it gets the targets, and is weighed with the host's policies.
+        gestureDispatch(gesture, { type: "window/move", id: gesture.id, x: placed.x, y: placed.y, ...magnetOf(state, gesture), gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
         if (!gesture.moved) {
           gesture.moved = true;
           listenKeys(true);
@@ -1228,9 +1274,8 @@ export const attachInput = (options) => {
         const state = getState();
         gesture.geometry ??= measureViews();
         const raw = updateResize(gesture.op, pointer);
-        const snapCfg = snapConfigOf(state);
-        const resized = mirrorRect(snapCfg.magnet > 0 ? magnetizeResize(raw, otherRects(state, gesture.id, gesture.geometry), gesture.op.edge, snapCfg) : raw);
-        dispatch({ type: "window/resize", id: gesture.id, ...resized, gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
+        const resized = mirrorRect(raw);
+        gestureDispatch(gesture, { type: "window/resize", id: gesture.id, ...resized, ...magnetOf(state, gesture), gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
         if (!gesture.moved) {
           gesture.moved = true;
           listenKeys(true);
@@ -1264,6 +1309,17 @@ export const attachInput = (options) => {
     if (splitter && (event?.pointerId === undefined || event.pointerId === splitter.pointerId)) endSplitter(true);
     if (gesture) endGesture(true);
     if (drag && (event?.pointerId === undefined || event.pointerId === drag.pointerId)) endDrag(true);
+  };
+
+  /**
+   * The browser took the pointer away from the element that captured it (the element was removed, the page lost
+   * focus, another capture started) while the gesture is still going: the pointer is lost, so the gesture is
+   * cancelled. Ours is the capture on the handle (a floating gesture) or on the root (a tiled or tab drag); the
+   * event also fires when we release it ourselves after `pointerup`, by which time the gesture is already over.
+   */
+  const onLostPointerCapture = (event) => {
+    if (gesture && event?.target === gesture.captureEl && (event.pointerId === undefined || event.pointerId === gesture.pointerId)) endGesture(false);
+    else if (drag && event?.target === root && (event.pointerId === undefined || event.pointerId === drag.pointerId)) endDrag(false);
   };
 
   const onPointerCancel = (event) => {
@@ -1574,6 +1630,7 @@ export const attachInput = (options) => {
     pointermove: onPointerMove,
     pointerup: onPointerUp,
     pointercancel: onPointerCancel,
+    lostpointercapture: onLostPointerCapture,
     click: onClick,
     dblclick: onDblClick,
     focusin: onFocusIn,

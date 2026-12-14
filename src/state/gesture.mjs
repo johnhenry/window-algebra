@@ -4,7 +4,7 @@
  * A final rectangle alone cannot say which edge the user grabbed, or whether the window is still being dragged.
  * The adapters (and any host) attach an `intent` to the `window/move` and `window/resize` commands of a gesture:
  *
- *   { id, kind: "move" | "resize" | "snap", phase: "start" | "update" | "commit" | "cancel",
+ *   { id, kind: "move" | "resize" | "snap", phase: "start" | "update" | "commit" | "cancel" | "restore",
  *     edge?, logical?, direction?, origin, source }
  *
  * The phases are a field of the ordinary geometry commands, never commands of their own, so a gesture still logs
@@ -13,14 +13,21 @@
  * Pure: no DOM, timers or randomness.
  */
 
-/** The phases of a gesture, in order. `cancel` and `commit` are exclusive endings. */
-export const GESTURE_PHASES = Object.freeze(["start", "update", "commit", "cancel"]);
+/**
+ * The phases of a gesture, in order. `cancel` and `commit` are exclusive endings. `restore` puts a window back for a
+ * reason other than the user cancelling (it was dropped on another workspace, or its commit was refused); like a
+ * cancel it is never second-guessed by a policy.
+ */
+export const GESTURE_PHASES = Object.freeze(["start", "update", "commit", "cancel", "restore"]);
 /** What a gesture does to the window: `snap` is a zone or magnet commit (a resize that was proposed by a snap path). */
 export const GESTURE_KINDS = Object.freeze(["move", "resize", "snap"]);
 /** Where a gesture came from: a pointer device, the document keyboard, or a program (`wm.move`, a script). */
 export const GESTURE_SOURCES = Object.freeze(["mouse", "touch", "pen", "keyboard", "programmatic"]);
-/** The grabbed edge or corner of a resize, as a physical compass point on screen. */
-export const RESIZE_EDGES = Object.freeze(["n", "s", "e", "w", "ne", "nw", "se", "sw"]);
+/**
+ * The grabbed edge or corner of a resize, as a physical compass point on screen; `"pinch"` is a two-finger pinch,
+ * which grabs no single edge (every edge moves, the window scales around the fingers' midpoint) and has no logical sides.
+ */
+export const RESIZE_EDGES = Object.freeze(["n", "s", "e", "w", "ne", "nw", "se", "sw", "pinch"]);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -41,6 +48,7 @@ export const validIntent = (intent) =>
  */
 export const logicalSides = (edge, direction = "ltr") => {
   if (edge === undefined) return undefined;
+  if (edge === "pinch") return {};
   const rtl = direction === "rtl";
   const sides = {};
   if (edge.includes("w")) sides.inline = rtl ? "end" : "start";

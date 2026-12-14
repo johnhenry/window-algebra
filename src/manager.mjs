@@ -166,8 +166,11 @@ export const createWindowManager = ({
   const dropRegistry = { ...DROPS, ...drops };
   const handlers = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
   // The geometry policies wrap the handlers for floating geometry (the host's own included) rather than replace them.
-  const pipeline = policies?.length ? createGeometryPipeline(policies, { extensions: handlers }) : null;
-  const extensions = pipeline ? { ...handlers, ...pipeline.extensions } : handlers;
+  // `policies` must be an array when given (a malformed option is a programmer error, never ignored). The pipeline is
+  // always installed: with no policy it has no opinion (the command is what it would have been, with no `policies`
+  // field), and it carries the adapter's edge magnet, a built-in preference.
+  const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers });
+  const extensions = { ...handlers, ...pipeline.extensions };
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
   const initial = settlePolicies(given).state;
@@ -950,7 +953,7 @@ export const createWindowManager = ({
     drops: dropRegistry,
     /** The geometry policies in effect, as data (name, kind, weight, order, hooks); empty without the `policies` option. */
     get policies() {
-      return pipeline ? pipeline.describe() : [];
+      return pipeline.describe();
     },
     /** Command handlers passed to `update` (the `extensions` option plus custom drops), for pure dry runs. */
     extensions,

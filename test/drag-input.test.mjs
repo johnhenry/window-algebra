@@ -504,6 +504,10 @@ describe("across workspaces", () => {
     t.up(100, 200);
     assert.equal(t.wm.state.windows.f.workspace, "web");
     assert.deepEqual([t.wm.state.windows.f.placement.x, t.wm.state.windows.f.placement.y], [10, 10]);
+    // The put-back before the move is labelled as a restore, not as the user cancelling.
+    const putBack = t.commands.findLast((c) => c.type === "window/move" && c.intent);
+    assert.equal(putBack.intent.phase, "restore");
+    assert.equal(t.commands.some((c) => c.intent?.phase === "cancel"), false);
     t.wm.undo();
     assert.deepEqual(t.wm.getState(), before);
     assert.deepEqual(replay(t.wm.origin, t.wm.log), t.wm.getState());

@@ -58,11 +58,12 @@ describe("policy validation (programmer errors throw)", () => {
 });
 
 describe("no-plugin path", () => {
-  test("without policies the manager is byte-for-byte what it was: no wrapper, no policies field", () => {
+  test("without policies the manager gives the same results as before: no policies field", () => {
     const plain = createWindowManager({ state: stateWith(A) });
     const empty = createWindowManager({ state: stateWith(A), policies: [] });
     for (const wm of [plain, empty]) {
-      assert.equal(wm.extensions, undefined);
+      // The pipeline is always installed (it carries the adapter's edge magnet), but with nothing to weigh it has no opinion.
+      assert.equal(typeof wm.extensions["window/move"], "function");
       assert.deepEqual(wm.policies, []);
       const out = wm.move("a", { x: 43, y: 57 });
       assert.deepEqual([out.ok, out.outcome], [true, "applied"]);
@@ -126,7 +127,9 @@ describe("preferences and requirements", () => {
   test("a check can name its own reason and detail", () => {
     const pinned = { name: "pinned", kind: "requirement", check: (r) => (r.x === 100 ? true : { ok: false, reason: "pinned-in-place", detail: { wanted: r.x } }) };
     const out = run([pinned], { type: "window/move", id: "a", x: 120 });
-    assert.deepEqual([out.reason, out.category, out.detail], ["pinned-in-place", "conflict", { policy: "pinned", wanted: 120 }]);
+    // The rejection's reason is always the stable `policy-violation`; the policy's own reason rides in `detail.reason`.
+    assert.deepEqual([out.reason, out.category, out.detail], ["policy-violation", "conflict", { policy: "pinned", wanted: 120, reason: "pinned-in-place" }]);
+    assert.equal("code" in out, false);
   });
 
   test("a later preference cannot sneak a violation past the check even when the repair is not idempotent-looking", () => {
@@ -489,7 +492,7 @@ describe("the core stays independent of any solver", () => {
   test("the pipeline imports only this package, and the package has no dependencies", () => {
     const source = readFileSync(new URL("../src/state/policies.mjs", import.meta.url), "utf8");
     const imports = [...source.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]);
-    assert.ok(imports.length > 0 && imports.every((spec) => spec.startsWith("./")), imports.join());
+    assert.ok(imports.length > 0 && imports.every((spec) => spec.startsWith("./") || spec.startsWith("../")), imports.join());
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     assert.deepEqual(pkg.dependencies ?? {}, {});
   });
