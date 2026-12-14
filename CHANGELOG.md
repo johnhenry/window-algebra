@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tests
+
+- **Shared history behaviour fixtures (johnhenry/constrain#28).** `test/shared-history.test.mjs` runs the 17 undo/redo/transaction fixtures shared with constrain (14 apply and pass, 3 are not applicable here), asserting results including `reason` and `category`. The fixture JSON and runner are vendored under `test/shared-history/` (not published); `scripts/sync-shared-history.mjs` re-vendors them from a constrain checkout (`CONSTRAIN_CHECKOUT`). No `src/` change.
+
 Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migration guide with before/after examples and the first-party consumer audit: [docs/migration/0.2.0.md](docs/migration/0.2.0.md). The version is not bumped here; the release PR does that. (#21, #22, #23, #24.) Introduced in e366d82.
 
 ### Changed (breaking)
