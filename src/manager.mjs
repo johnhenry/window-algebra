@@ -21,6 +21,7 @@ import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { createGeometryPipeline } from "./state/policies.mjs";
+import { createEditSessions } from "./edit-session.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
@@ -116,6 +117,8 @@ const coalesce = (commands, command) => {
  * @param {object} [options.extensions] extra command handlers for update
  * @param {object[]} [options.policies] ordered geometry policies (preferences and requirements) that every floating
  *   `window/move`, `window/resize` and `window/detach` passes through; see `createGeometryPipeline`
+ * @param {number} [options.companionDepth] how many hops of policy `companions` are followed (default 1: only the edited
+ *   window's own companions; up to 16, a chain a to b to c needs 2)
  * @param {object} [options.drops] extra/override drop interpreters for window/drop, keyed by layout type
  * @param {{ commit(renderTree, opts?): void, measure?(): object }} [options.renderer] the renderer for the
  *   focused output (single-output use)
@@ -154,6 +157,7 @@ export const createWindowManager = ({
   modifiers,
   extensions: extraHandlers,
   policies,
+  companionDepth,
   drops,
   renderer,
   renderers,
@@ -169,7 +173,7 @@ export const createWindowManager = ({
   // `policies` must be an array when given (a malformed option is a programmer error, never ignored). The pipeline is
   // always installed: with no policy it has no opinion (the command is what it would have been, with no `policies`
   // field), and it carries the adapter's edge magnet, a built-in preference.
-  const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers });
+  const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers, companionDepth });
   const extensions = { ...handlers, ...pipeline.extensions };
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
@@ -222,6 +226,8 @@ export const createWindowManager = ({
   // (and puts back `redoBase`, the state before them), so the snapshots in
   // `history.future` stay the states the log replays to.
   let entries = [];
+  // The history label of a gesture (an edit session's `label`), by its token; read when the gesture's step is recorded.
+  const gestureLabels = new Map();
   let undone = [];
   let transient = 0;
   let redoBase;
@@ -362,6 +368,7 @@ export const createWindowManager = ({
 
   const notify = (events, command) => {
     if (disposed) return;
+    edits.noteEvents(events);
     // A copy: an observation added by a listener starts with the next notification; one removed (or disposed)
     // before its turn is skipped.
     for (const sub of [...subs]) if (subs.has(sub)) sub.notify(events, command);
@@ -607,7 +614,7 @@ export const createWindowManager = ({
         // pushed the pre-gesture state) and extend the entry. An ignored command
         // carrying the open gesture's token joins the gesture too.
         history = { ...history, present: out.state, future: [] };
-        entries[entries.length - 1] = { gesture: token, commands: coalesce(last.commands, command) };
+        entries[entries.length - 1] = { ...last, commands: coalesce(last.commands, command) };
         undone = [];
       } else if (skipsHistory(command)) {
         // Applied and logged, but not an undo step: `past` and `future` stay.
@@ -619,7 +626,7 @@ export const createWindowManager = ({
         entries.push({ command, ignored: true });
       } else {
         history = historyOn ? record(history, out.state) : { ...history, present: out.state };
-        entries.push(token != null ? { gesture: token, commands: [command] } : { command });
+        entries.push(token != null ? { gesture: token, commands: [command], ...(gestureLabels.has(token) ? { name: gestureLabels.get(token) } : {}) } : { command });
         undone = [];
         transient = 0;
         redoBase = undefined;
@@ -712,7 +719,7 @@ export const createWindowManager = ({
         return Object.freeze(Object.keys(stage.state.windows).map(refFor));
       },
     };
-    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "subscribe", "subscribeGestures", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
+    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "beginEdit", "subscribe", "subscribeGestures", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
       staged[name] = unavailable(`wm.${name}`);
     }
     return Object.freeze(staged);
@@ -861,12 +868,34 @@ export const createWindowManager = ({
     let moved = 0;
     while (moved < steps && stepOnce(fn, direction)) moved += 1;
     if (moved === 0) return before;
+    edits.closeAll("superseded");
     if (getState() !== before) {
       render();
       notify([{ type: "history/changed" }, ...focusChange(before, getState())], null);
     }
     return getState();
   };
+
+  /**
+   * Drop the history step (and log entry) of gesture `token` when it is the latest one and its window is back where the
+   * state `before` had it: a cancelled edit session leaves no trace. A step with anything else after it, or a state that
+   * differs from `before` (unrelated changes), is kept.
+   */
+  const forgetRun = (token, before) => {
+    const last = entries[entries.length - 1];
+    if (!last || last.gesture !== token || undone.length > 0 || transient > 0 || !same(getState(), before)) return false;
+    if (historyOn) {
+      const previous = history.past[history.past.length - 1];
+      if (previous === undefined || !same(previous, before)) return false;
+      history = { ...history, past: history.past.slice(0, -1), present: previous };
+    } else {
+      history = { ...history, present: before };
+    }
+    entries.pop();
+    return true;
+  };
+
+  const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, forget: forgetRun });
 
   /** The command methods (`wm.focus(...)`, `wm.move(...)`, ...), over any `dispatch`: the manager's or a staged one's. */
   const commandMethods = (hooks) => {
@@ -1026,6 +1055,18 @@ export const createWindowManager = ({
     measure: () => renderer?.measure?.() ?? {},
 
     ...commandMethods({ dispatch, simulate, getState }),
+    /**
+     * Start a programmatic interactive edit of a floating window (`{ kind, edge, label, axis, aspect, center, bypass }`):
+     * `update` repeatedly, then `commit` (one labeled history step) or `cancel`. Returns the session, or a closed
+     * session carrying the rejection (`ok: false`, `reason`). See docs/api/manager.md, "Edit sessions".
+     */
+    beginEdit(target, options) {
+      guard("beginEdit");
+      const t = resolveTarget(target);
+      if (t.foreign) return edits.refuse(undefined, "foreign-reference");
+      if (disposed) return edits.refuse(t.id, "disposed");
+      return edits.begin(t.id, options);
+    },
     /** The identity reference for a window id (same object every time); see `refs`. */
     ref: makeRef,
     /** References to every window in the current state, in state order. */
@@ -1129,7 +1170,7 @@ export const createWindowManager = ({
      */
     clone(overrides = {}) {
       guard("clone");
-      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, drops, history: historyOption, catalog, state: getState(), ...overrides });
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, companionDepth, drops, history: historyOption, catalog, state: getState(), ...overrides });
     },
 
     /** Serialize the logical state (the WM topology is just data). */
@@ -1187,6 +1228,7 @@ export const createWindowManager = ({
       const moved = before !== baseline && !same(before, baseline);
       const forgets = mode === "clear" && (history.past.length > 0 || history.future.length > 0 || entries.length > 1 || undone.length > 0 || (entries.length === 1 && entries[0].load === undefined));
       if (!moved && !forgets) return { ok: true, outcome: "unchanged", state: before, events: [], effects: [], edits: [] };
+      edits.closeAll("superseded");
       if (mode === "clear") {
         history = createHistory(baseline, { limit: historyLimit });
         entries = [{ load: baseline }];
@@ -1224,6 +1266,7 @@ export const createWindowManager = ({
     const before = getState();
     // Continuous rule policies are brought in step first, so a restored state is consistent the moment it is installed.
     const { state: next, events: policyEvents, effects: policyEffects } = settlePolicies(given, policyRunner(extensions));
+    edits.closeAll("superseded");
     noteRules(next);
     history = historyOn ? record(history, next) : { ...history, present: next };
     entries.push({ load: next });
@@ -1243,6 +1286,8 @@ export const createWindowManager = ({
   // out, and commands, loads and undo do nothing from then on (dispatch is rejected `disposed`). Reads and `simulate`
   // keep working. The renderers given to it are the caller's: they are detached, not destroyed.
   makeDisposable(api, () => {
+    // An unfinished edit session is cancelled while the manager can still put its window back.
+    edits.closeAll("disposed", { restore: true });
     disposed = true;
     if (typeof lastToken?.cancel === "function") lastToken.cancel();
     for (const sub of subs) sub.close();
