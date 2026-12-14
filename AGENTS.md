@@ -6,7 +6,7 @@
 
 ## The verification loop (before every push)
 
-1. `npm test`: currently 1867 tests, **0 skipped**. Nothing in this suite skips, so a skip count above 0 means something is wrong.
+1. `npm test`: currently 1887 tests, **0 skipped**. Nothing in this suite skips, so a skip count above 0 means something is wrong.
 2. `npm run examples`: seven self-verifying scripts (`examples/NN-*.mjs`), each exiting non-zero on failure. `npm run test:types`: `tsc --noEmit` over every `test/types/*.mts` (`usage.mts`, `handlers.mts`, `geometry-edits-refs.mts`, `outcomes-transactions.mts`, `lifecycle-observe-rules.mts`, `gestures-policies.mts`, `edit-explain.mts`, `extension-data.mts`; their `@ts-expect-error` lines must fail to compile, and an unused one is an error).
    `test/shared-history.test.mjs` runs the undo/redo/transaction behaviour fixtures shared with johnhenry/constrain (constrain#28, decision 0002): `test/shared-history/fixtures.json` and `runner.mjs` are vendored (header names the source commit; do not hand-edit) and `adapter.mjs` is ours. A failing fixture means the two libraries' history semantics drifted: fix the library (or, for a deliberate difference, change the fixture in constrain with a per-library `expect` and a `why`), never loosen the test here. Not-applicable fixtures (save points, gesture cancel, gesture disposal) are expected; they are never counted as passes. Re-vendor with `CONSTRAIN_CHECKOUT=<constrain checkout> node scripts/sync-shared-history.mjs`.
 3. `npm pack --dry-run`: read the file list. Only `src/` (which holds the hand-written `.d.mts` declarations), `README.md`, `LICENSE` and `package.json` should ship; no `demo/`, `test/`, `docs/` or `examples/`.
