@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — one geometry and result contract, transactions, gestures, policies, rules, explain (2026-12-14)
 
 ### Tests
 
