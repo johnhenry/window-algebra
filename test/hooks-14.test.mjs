@@ -16,7 +16,7 @@ const isMove = (commands) => commands.some((c) => c.type === "window/move");
 describe("history.ignore patterns", () => {
   test("a trailing * ignores a whole family of command types", () => {
     const wm = floating({ history: { ignore: ["focus/*", "window/focus"] } });
-    wm.move("a", 5, 5);
+    wm.move("a", { x: 5, y: 5 });
     wm.focusNext();
     wm.focus("b");
     wm.undo();
@@ -26,8 +26,8 @@ describe("history.ignore patterns", () => {
 
   test("a predicate ignores the commands it accepts", () => {
     const wm = floating({ history: { ignore: [(command) => command.type.startsWith("window/") && command.id === "b"] } });
-    wm.move("a", 5, 5);
-    wm.move("b", 50, 50);
+    wm.move("a", { x: 5, y: 5 });
+    wm.move("b", { x: 50, y: 50 });
     wm.undo();
     // b's move was ignored, so it rolled back with the step before it.
     assert.equal(wm.getState().windows.a.placement.x, 0);
@@ -39,9 +39,9 @@ describe("history.ignore patterns", () => {
 describe("undo/redo with a filter", () => {
   const setup = () => {
     const wm = floating({ history: true });
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.setUrgent("b");
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     wm.setUrgent("a");
     return wm;
   };
@@ -142,7 +142,7 @@ describe("snapshot and diffStates", () => {
   test("reports added, removed and changed windows with the fields that changed", () => {
     const wm = floating();
     const before = wm.getState();
-    wm.move("a", 10, 20);
+    wm.move("a", { x: 10, y: 20 });
     wm.close("b");
     wm.create({ id: "c", mode: "floating", placement: { x: 0, y: 0, width: 10, height: 10 } });
     const d = diffStates(before, wm.getState());
