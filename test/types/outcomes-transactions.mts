@@ -56,3 +56,14 @@ const cat: "invalid" | "missing" | "conflict" | "failed" | undefined = out.ok ? 
 // @ts-expect-error the category set is closed
 const bad: "policy" = out.ok ? "policy" : out.category;
 void [cat, bad];
+
+// history/checkpoint (#44): on the manager and on the staged manager; the label is a string.
+const checkpointed: UpdateResult = wm.checkpoint("Edit text", { gesture: "g" });
+wm.checkpoint();
+wm.transaction((m) => m.checkpoint("note"));
+update(createState(), { type: "history/checkpoint", label: "x" });
+// @ts-expect-error the label is a string
+wm.checkpoint(7);
+// @ts-expect-error a checkpoint command takes no other payload
+update(createState(), { type: "history/checkpoint", id: "a" });
+void checkpointed;

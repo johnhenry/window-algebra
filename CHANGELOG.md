@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Additive (ships as 0.3.1). The version is not bumped here; the release PR does that. (#44.)
+
+### Added
+
+- **`history/checkpoint { label?, gesture? }` and `wm.checkpoint(label?, meta?)` (#44).** An explicit undo step for hosts that record their own (content edits, agent steps) and used to send a no-op command as a vehicle: since 0.2.0 a geometry or layout command that changes nothing is `unchanged` and leaves no step (Mallory worked around it with `layout/set` and an unread `step` key). A checkpoint always records exactly one step and changes nothing else: its result is `applied` and its state a new object with equal content, so it is never `unchanged`; undoing it returns the state as it was before. It is an ordinary command: logged, replayed to an equal state, batched, in `transaction`/`simulate` (`tx.checkpoint(...)` on the staged manager, where it is part of the one step), and subject to `history: false`, `history.ignore` and gesture coalescing. `label` (a non-empty string, else `invalid-label`, category `invalid`) is what `undoLabel`/`redoLabel` show; without it the catalog title "Checkpoint". Event `history/checkpointed { label? }`. `COMMANDS` lists 70 commands and `COMMAND_CATALOG` describes it (group "History"); there are 50 event types. The host attaches its own undo action by listening (`subscribe`, `wm.log`); window-algebra never runs it. Pattern: [docs/api/manager.md](docs/api/manager.md#hosts-that-record-their-own-undo-steps), reference: [docs/api/commands.md](docs/api/commands.md#historycheckpoint). Tests: `test/history-checkpoint.test.mjs`, `test/types/outcomes-transactions.mts`.
+
 ## 0.3.0 — extension data slot and joint geometry checks (2026-12-14)
 
 Additive for 0.3.0, with one state-shape change: `STATE_VERSION` is 4. The version is not bumped here; the release PR does that. Migration notes: [docs/migration/0.3.0.md](docs/migration/0.3.0.md). (#41.) Introduced in 59cc624.

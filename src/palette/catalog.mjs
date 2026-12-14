@@ -108,6 +108,7 @@ export const COMMAND_CATALOG = Object.freeze({
   "layout/toggle": entry("Toggle between two layouts", "Layout", [layout("a", "First layout"), layout("b", "Second layout")], { keywords: "swap" }),
   // ---- extension data
   "extension/set": entry("Set extension data", "Configuration", [text("namespace", "Namespace"), json("value", "Value as JSON")], { keywords: "plugin adapter data" }),
+  "history/checkpoint": entry("Checkpoint", "History", [ask(text("label", "Label"))], { keywords: "undo step history mark save point" }),
   "extension/remove": entry("Remove extension data", "Configuration", [text("namespace", "Namespace")], { keywords: "plugin adapter data delete" }),
   // ---- configuration
   "config/set": entry("Change configuration", "Configuration", [json("patch", "Config patch as JSON, e.g. {\"gap\": 8}", { spread: true })], { keywords: "settings gap inset" }),

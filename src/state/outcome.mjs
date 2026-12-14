@@ -120,7 +120,8 @@ export const reject = (state, command, reason, options, extra = {}) => {
 /**
  * Turn a handler's raw `{ state, events, effects, edits? }` into a result: a `command/rejected` event makes it
  * rejected (state untouched, no effects), an equal state is returned as the same reference, and an edit whose
- * accepted value differs from the request makes it `adjusted`.
+ * accepted value differs from the request makes it `adjusted`. A handler result with `forced: true` keeps its new
+ * state object even when it equals the old one (only `history/checkpoint` does).
  */
 export const finish = (before, command, out, options) => {
   const events = out.events ?? [];
@@ -130,7 +131,8 @@ export const finish = (before, command, out, options) => {
     result = { ok: false, outcome: "rejected", state: before, events, effects: [], reason: rejection.reason, category: failureCategory(rejection.reason, rejection.category) };
     if (rejection.detail !== undefined) result.detail = rejection.detail;
   } else {
-    const state = out.state === before || same(before, out.state) ? before : out.state;
+    // `forced` (a history checkpoint) keeps its new state object though it equals the old one: that identity is the step.
+    const state = out.state === before || (!out.forced && same(before, out.state)) ? before : out.state;
     const edits = out.edits ?? [];
     const outcome = edits.some(isAdjusted) ? "adjusted" : state === before ? "unchanged" : "applied";
     result = { ok: true, outcome, state, events, effects: dedupeEffects(out.effects ?? []), edits };

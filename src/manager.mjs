@@ -988,7 +988,7 @@ export const createWindowManager = ({
   // title, and how many other kinds there are).
   const titles = { ...COMMAND_CATALOG, ...catalog };
   const describe = (commands) => {
-    const names = [...new Set(commands.map((command) => titles[command?.type]?.title ?? String(command?.type)))];
+    const names = [...new Set(commands.map((command) => (command?.type === "history/checkpoint" && typeof command.label === "string" && command.label !== "" ? command.label : (titles[command?.type]?.title ?? String(command?.type)))))];
     return names.length === 0 ? "Change" : names.length === 1 ? names[0] : `${names[0]} (+${names.length - 1} more)`;
   };
   const labelOf = (entry) => (entry === undefined ? null : (entry.name ?? (entry.load !== undefined ? "Load state" : describe(stepCommands(entry)))));
@@ -1160,6 +1160,11 @@ export const createWindowManager = ({
       setData: (id, data, meta) => dispatch({ type: "window/set-data", id, data, ...metaOf(meta) }),
       /** Store plain JSON under a namespace of the extension-data slot (validated against its registration, if any). */
       setExtensionData: (namespace, value, meta) => dispatch({ type: "extension/set", namespace, value, ...metaOf(meta) }),
+      /**
+       * Record one undo step that changes nothing else (`history/checkpoint`): for a host that keeps its own undo
+       * action for the step. `label` shows in `undoLabel`/`redoLabel`; `meta` takes `gesture`, `immediate`, `history`.
+       */
+      checkpoint: (label, meta) => dispatch({ type: "history/checkpoint", ...(label === undefined ? {} : { label }), ...metaOf(meta) }),
       /** Drop a namespace's data. */
       removeExtensionData: (namespace, meta) => dispatch({ type: "extension/remove", namespace, ...metaOf(meta) }),
       /**
