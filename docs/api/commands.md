@@ -325,7 +325,7 @@ Sets `status: "fullscreen"`. While a visible window is fullscreen, `derive` pres
 
 - **Events:** `window/status-changed { id, status: "fullscreen", previous }`, then the focus events.
 - **Effects:** `render`, plus `focus`.
-- **Rejections:** `unknown-window`.
+- **Rejections:** `unknown-window`, `not-on-workspace` (the window is hidden in the scratchpad: it has no screen to take, and a second fullscreen window would be left beside the one that has it).
 
 ### `window/restore`
 

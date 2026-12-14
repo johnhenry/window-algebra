@@ -27,4 +27,7 @@ void scoped;
 const renderer = createDomRenderer({ root });
 attachInput({ root, wm, dragPreview: overlay.dragPreview((ctx) => (ctx.drop ? { kind: "preview", rect: { x: 0, y: 0, width: 1, height: 1 } } : null)) });
 void renderer;
+const preview = overlay.gesturePreview((g) => ({ kind: "preview", rect: { x: Number(g.intent.origin?.x ?? 0), y: 0, width: 1, height: 1 } }), { kinds: ["move", "resize"] });
+preview.dispose();
+overlay.show({ kind: "handle", label: "Nudge", point: { x: 1, y: 1 }, step: 5, bigStep: 25, sizeSpace: "stage", onDrag: (d) => void (d.source === "keyboard" && d.event?.type) });
 

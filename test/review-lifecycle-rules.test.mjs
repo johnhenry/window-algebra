@@ -87,11 +87,11 @@ describe("a user's edit always wins (review 1)", () => {
     assert.equal(wm.clearOverride(wm.ref("w"), "draggable").ok, true, "a window reference works too");
   });
 
-  test("an explicit create-time value is the creator's; a continuous rule added later does take it (documented)", () => {
+  test("an explicit create-time value is the creator's whether the rule came before or after (no order dependence)", () => {
     const wm = createWindowManager();
     wm.create({ id: "w", app: "x", draggable: false });
     wm.addRule(continuous({ draggable: true }));
-    assert.equal(draggable(wm), undefined, "no claim existed when the window was made, so the rule applied");
+    assert.equal(draggable(wm), false, "the explicit value was the creator's, so a rule added later leaves it");
     const wm2 = createWindowManager();
     wm2.addRule(continuous({ draggable: false }));
     wm2.create({ id: "w", app: "x", draggable: true });

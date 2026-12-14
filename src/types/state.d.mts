@@ -330,9 +330,12 @@ export interface RuleView {
   set: RuleSet;
 }
 /** What a continuous rule holds on one field of a window (`window.policy`). */
-export type PolicyLease = { rule: string; base: unknown; applied: unknown } | { overridden: true };
+export type PolicyLease =
+  | { rule: string; base: unknown; applied: unknown; requested?: unknown; size?: { from: { width?: unknown; height?: unknown }; to: { width?: unknown; height?: unknown } }; claimed?: string[] }
+  | { overridden: true }
+  | { claimed: string[] };
 /** A governed field as `rulesFor(...).governed` reports it. */
-export type GovernedField = { state: "applied"; rule: string; value: unknown } | { state: "overridden" };
+export type GovernedField = { state: "applied"; rule: string; value: unknown; keys?: string[] } | { state: "overridden" } | { state: "claimed"; keys: string[] };
 
 // ------------------------------------------------------------------ config
 

@@ -102,6 +102,28 @@ test.describe("overlay annotations (overlay.html)", () => {
     near(outline, { x: button.x - 4, y: button.y - 4, width: button.width + 8, height: button.height + 8 }, 0);
   });
 
+  test("a viewport-space mark stays on its page element when the stage is zoomed, and when the viewport pans", async ({ page }) => {
+    await on(page, "viewport-mark");
+    const button = async () => page.locator("#viewport-mark").boundingBox();
+    const aligned = async () => {
+      const outline = await mark(page, "viewport-mark").boundingBox();
+      const target = await button();
+      near(outline, { x: target.x - 4, y: target.y - 4, width: target.width + 8, height: target.height + 8 }, 0);
+    };
+    await page.locator("#zoom").fill("0.5");
+    await settle(page);
+    await aligned();
+    // Pan: the stage is wider than the viewport once narrowed, so scrolling it moves the world under the page.
+    await page.evaluate(() => {
+      const viewport = document.getElementById("viewport");
+      viewport.style.width = "500px";
+      viewport.scrollLeft = 60;
+      viewport.scrollTop = 20;
+    });
+    await settle(page);
+    await aligned();
+  });
+
   test("the renderer hook draws a custom kind", async ({ page }) => {
     await on(page, "badge");
     await expect(mark(page, "badge").locator(".badge")).toHaveText("beta");

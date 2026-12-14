@@ -7,6 +7,8 @@
 import type { Disposer } from "../types/lifecycle.mjs";
 import type {
   Command,
+  GestureIntent,
+  GestureKind,
   CommandType,
   Effect,
   Event,
@@ -489,8 +491,11 @@ export interface OverlayHandleDrag {
   point: Point;
   dx: number;
   dy: number;
-  event: Event;
+  /** `undefined` when the drag was cancelled because the handle was removed mid-drag. */
+  event: Event | undefined;
   id: string;
+  /** `"keyboard"` for arrow-key dragging (Enter or blur ends it, Escape cancels). */
+  source: "pointer" | "keyboard";
 }
 /** The only interactive kind: focusable, `role="button"`, keyboard operable, hit-testable. Everything else is pointer-transparent. */
 export interface OverlayHandle extends OverlayAnnotationBase {
@@ -500,11 +505,16 @@ export interface OverlayHandle extends OverlayAnnotationBase {
   /** Where it sits (a square of `size`, default 14) or the whole rectangle. */
   point?: OverlayPoint;
   rect?: OverlayRect;
+  /** For a `point` handle: its size, in screen pixels unless `sizeSpace: "stage"` (default 14; divided by `coordinates.scale()` so it stays grabbable when the stage is zoomed). */
   size?: number;
+  sizeSpace?: "screen" | "stage";
   cursor?: string;
+  /** Keyboard dragging: stage units an arrow key moves by (default 10), and with Shift (default 50). */
+  step?: number;
+  bigStep?: number;
   /** Click, Enter or Space. */
   onActivate?(event: Event, info: { id: string }): void;
-  /** A pointer drag (with pointer capture). */
+  /** A pointer drag (with pointer capture), or an arrow-key drag; `cancel` also when the handle is removed or the pointer is lost. A handle is inert while a modal blocks its window. */
   onDrag?(drag: OverlayHandleDrag): void;
 }
 export interface OverlayCustom extends OverlayAnnotationBase {
@@ -587,6 +597,18 @@ export interface Overlay extends Disposer {
   session(name?: string): OverlaySession;
   /** An `attachInput({ dragPreview })` function; it replaces the default ghost. */
   dragPreview(build: (context: DragPreviewContext) => OverlayAnnotation | OverlayAnnotation[] | null | undefined): (context: DragPreviewContext) => void;
+  /** Draw `build(...)` while a gesture of `wm` is live (its commands' `intent` phases); cleared on commit, cancel and restore. Needs `wm`. */
+  gesturePreview(
+    build: (context: OverlayGestureContext) => OverlayAnnotation | OverlayAnnotation[] | null | undefined,
+    options?: { kinds?: GestureKind[] },
+  ): Disposer;
+}
+export interface OverlayGestureContext {
+  intent: Readonly<GestureIntent>;
+  command: Readonly<Command>;
+  state: State;
+  events: readonly Event[];
+  id: string;
 }
 /** Transient stage annotations (guides, distances, outlines, previews, invalid marks, handles), independent of the layout tree and of window surfaces. */
 export function createOverlay(options: OverlayOptions): Overlay;

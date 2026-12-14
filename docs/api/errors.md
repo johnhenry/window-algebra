@@ -81,7 +81,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `no-urgent-window` | `focus/urgent` |
 | `empty-scratchpad` | `scratchpad/toggle` |
 | `not-scratchpad` | `scratchpad/toggle`, `window/from-scratchpad` |
-| `not-on-workspace` | `window/promote`, `window/swap`, `window/focus`, `focus/urgent` (a window hidden in the scratchpad, or a child of one) |
+| `not-on-workspace` | `window/promote`, `window/swap`, `window/focus`, `focus/urgent`, `window/fullscreen` (a window hidden in the scratchpad, or a child of one) |
 | `popped-out` | `window/focus` (a window that is popped out, or a child of one) |
 | `not-visible` | `window/focus` (the target would still not be shown after the focus policy ran) |
 | `hidden-parent` | `window/create` (the parent is hidden in the scratchpad) |

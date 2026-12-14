@@ -364,10 +364,10 @@ export interface WindowPolicyChanged {
   type: "window/policy-changed";
   id: string;
   field: ContinuousField;
-  /** `applied` a rule took the field; `updated` another value or rule took over; `withdrawn` the match ended and the field went back; `released` it ended but the user's value stays; `overridden` the user changed it, so the rule leaves it; `skipped` a structural policy could not be applied (only reported when the rules changed), with `reason`. */
-  change: "applied" | "updated" | "withdrawn" | "released" | "overridden" | "skipped";
+  /** `applied` a rule took the field; `adjusted` it took the field but the handler (or a geometry policy) stored something else, which the lease now holds; `updated` another value or rule took over; `withdrawn` the match ended (or an anchor's target closed, `reason: "target-closed"`) and the field went back; `released` it ended but the user's value stays; `overridden` the user changed it, so the rule leaves it; `skipped` a structural policy could not be applied (only reported when the rules changed), with `reason`. */
+  change: "applied" | "adjusted" | "updated" | "withdrawn" | "released" | "overridden" | "skipped";
   rule?: string;
-  /** For `skipped`: why the handler refused (`unknown-workspace`, `has-parent`, `hidden`, `unknown-anchor`, ...). */
+  /** For `skipped`: why the handler refused (`unknown-workspace`, `has-parent`, `hidden`, `unknown-anchor`, `policy-violation`, `handler-threw`, ...); for `withdrawn`: `target-closed`. */
   reason?: string;
 }
 

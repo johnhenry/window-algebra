@@ -17,6 +17,7 @@
  * Nothing here knows about Constrain or any other consumer.
  */
 import { makeDisposable } from "../lifecycle.mjs";
+import { blockedWindows } from "../state/queries.mjs";
 import { mirrorInline } from "../geometry/space.mjs";
 import { union } from "../geometry/rect.mjs";
 import { createFrameScheduler } from "./scheduler.mjs";
@@ -71,18 +72,32 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
   const defer = schedule ?? createFrameScheduler();
   const entries = new Map(); // id → { annotation, element, session, cleanup, geometry, label }
   let seq = 0;
+  const adapters = new Set(); // gesturePreview adapters, released with the overlay
   let disposedFlag = false;
 
   const layer = doc.createElement("div");
   layer.setAttribute("data-wm-overlay-layer", "");
   setStyles(layer, { position: "absolute", inset: "0", "pointer-events": "none", "z-index": zIndex, overflow: "visible" });
-  if (view?.getComputedStyle && view.getComputedStyle(root).position === "static") root.style.setProperty("position", "relative");
+  // The root becomes the layer's containing block when it is not positioned already; dispose puts its own style back.
+  let restorePosition = null;
+  if (view?.getComputedStyle && view.getComputedStyle(root).position === "static") {
+    const inline = root.style.getPropertyValue("position");
+    const priority = root.style.getPropertyPriority?.("position") ?? "";
+    root.style.setProperty("position", "relative");
+    restorePosition = () => (inline === "" ? root.style.removeProperty("position") : root.style.setProperty("position", inline, priority));
+  }
   root.appendChild(layer);
 
   // ------------------------------------------------------------ geometry
   const direction = () => wm?.getState?.().config?.direction ?? pageDirection(root) ?? "ltr";
   const stageSize = () => ({ width: root.offsetWidth ?? root.clientWidth ?? 0, height: root.offsetHeight ?? root.clientHeight ?? 0 });
+  // Set while an annotation is painted when its geometry function asked for a window that is gone.
+  let sawClosed = false;
   const realized = (id) => {
+    if (wm?.getState && !Object.hasOwn(wm.getState().windows, id)) {
+      sawClosed = true;
+      return undefined;
+    }
     if (wm?.rect) {
       const found = wm.rect(id);
       return found?.ok ? found.rect : undefined;
@@ -132,7 +147,9 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
       case "handle": {
         if (a.rect) return resolveRect(a.rect, a);
         const p = resolvePoint(a.point, a);
-        const size = a.size ?? 14;
+        // `size` is in screen pixels unless `sizeSpace: "stage"`, so a handle stays grabbable in a zoomed-out stage.
+        const zoom = a.sizeSpace === "stage" ? 1 : coordinates?.scale?.() || 1;
+        const size = (a.size ?? 14) / zoom;
         return p && { x: p.x - size / 2, y: p.y - size / 2, width: size, height: size };
       }
       default:
@@ -188,7 +205,13 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
   const paint = (entry) => {
     const a = entry.annotation;
     const element = entry.element;
+    sawClosed = false;
     const box = geometryOf(a);
+    if (sawClosed) {
+      // A function that reads a window that has closed can no longer be drawn: it goes with the window.
+      drop(entry);
+      return;
+    }
     entry.geometry = box;
     if (!box) {
       element.style.setProperty("display", "none");
@@ -202,6 +225,19 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     for (const prop of ALL_STYLE) element.style.removeProperty(prop);
     setStyles(element, { display: "block", position: "absolute", left: px(box.x), top: px(box.y), width: px(box.width), height: px(box.height), "box-sizing": "border-box", "pointer-events": a.kind === "handle" ? "auto" : "none" });
     element.setAttribute("data-kind", a.kind);
+    entry.inert = inertNow(a);
+    if (a.kind === "handle") {
+      if (entry.inert) {
+        element.setAttribute("inert", "");
+        element.setAttribute("aria-disabled", "true");
+        element.setAttribute("tabindex", "-1");
+        element.style.setProperty("pointer-events", "none");
+      } else {
+        element.removeAttribute("inert");
+        element.removeAttribute("aria-disabled");
+        element.setAttribute("tabindex", "0");
+      }
+    }
     if (a.data !== undefined) element.setAttribute("data-wm-data", typeof a.data === "string" ? a.data : JSON.stringify(a.data));
     decorate(element, a, box);
     const text = labelText(a, box);
@@ -234,38 +270,48 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
       }
     }
   };
+  /** A handle is inert while a modal blocks the windows it sits over (a handle on a window that is not blocked stays usable). */
+  const inertNow = (a) => {
+    if (a.kind !== "handle" || !wm?.getState) return false;
+    const state = wm.getState();
+    const blocked = new Set(blockedWindows(state));
+    if (blocked.size === 0) return false;
+    const named = linked(a);
+    return named.length === 0 ? true : named.every((id) => blocked.has(id));
+  };
+
+  const KEY_STEP = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   const wire = (entry) => {
-    const a = entry.annotation;
     const element = entry.element;
-    if (a.kind !== "handle") return;
+    if (entry.annotation.kind !== "handle") return;
     const point = (event) => {
       if (coordinates?.toStage) return coordinates.toStage(event.clientX, event.clientY);
       const r = root.getBoundingClientRect();
       return { x: event.clientX - r.left - (root.clientLeft ?? 0), y: event.clientY - r.top - (root.clientTop ?? 0) };
     };
     // The drag lives on the entry, not in this closure: a handler that updates the handle repaints and re-wires it mid-drag.
-    const emit = (phase, event) => {
-      const here = point(event);
+    const emit = (phase, event, here) => {
       const { drag } = entry;
-      entry.annotation.onDrag?.({ phase, point: here, dx: here.x - drag.from.x, dy: here.y - drag.from.y, event, id: entry.id });
+      drag.last = here;
+      entry.annotation.onDrag?.({ phase, point: here, dx: here.x - drag.from.x, dy: here.y - drag.from.y, event, id: entry.id, source: drag.keyboard ? "keyboard" : "pointer" });
     };
     const down = (event) => {
-      if (event.button !== undefined && event.button !== 0) return;
+      if (entry.inert || (event.button !== undefined && event.button !== 0)) return;
       if (typeof entry.annotation.onDrag !== "function") return;
       entry.drag = { id: event.pointerId, from: point(event), x: event.clientX, y: event.clientY, moved: false };
       element.setPointerCapture?.(event.pointerId);
-      emit("start", event);
+      emit("start", event, entry.drag.from);
     };
     const move = (event) => {
       const drag = entry.drag;
-      if (!drag || event.pointerId !== drag.id) return;
+      if (!drag || drag.keyboard || event.pointerId !== drag.id) return;
       if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 3) drag.moved = true;
-      emit("move", event);
+      emit("move", event, point(event));
     };
     const finish = (phase) => (event) => {
       const drag = entry.drag;
-      if (!drag || event.pointerId !== drag.id) return;
-      emit(phase, event);
+      if (!drag || drag.keyboard || event.pointerId !== drag.id) return;
+      emit(phase, event, point(event));
       entry.drag = null;
       // The click that ends a drag is not an activation.
       entry.swallowClick = drag.moved && phase === "end";
@@ -277,14 +323,54 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
         entry.swallowClick = false;
         return;
       }
+      if (entry.inert) return;
       entry.annotation.onActivate?.(event, { id: entry.id });
+    };
+    // Keyboard dragging: an arrow starts it and moves by `step` (default 10 stage units; Shift: `bigStep`, default 50),
+    // Enter or blur commits, Escape cancels. The keys a handle uses never reach the window keymaps behind it.
+    const endKeyboard = (phase, event) => {
+      const drag = entry.drag;
+      if (!drag?.keyboard) return false;
+      emit(phase, event, drag.last);
+      entry.drag = null;
+      return true;
     };
     const key = (event) => {
+      if (entry.inert) return;
+      const a = entry.annotation;
+      const arrow = KEY_STEP[event.key];
+      if (arrow && typeof a.onDrag === "function") {
+        const geometry = entry.geometry;
+        if (!entry.drag) {
+          const from = geometry ? { x: geometry.x + geometry.width / 2, y: geometry.y + geometry.height / 2 } : { x: 0, y: 0 };
+          entry.drag = { keyboard: true, from, last: from, moved: true };
+          emit("start", event, from);
+        }
+        if (!entry.drag.keyboard) return;
+        const step = event.shiftKey ? (a.bigStep ?? 50) : (a.step ?? 10);
+        // `rtl` mirrors a logical handle's inline axis, as the stage does.
+        const sign = a.logical && direction() === "rtl" ? -1 : 1;
+        emit("move", event, { x: entry.drag.last.x + arrow[0] * step * sign, y: entry.drag.last.y + arrow[1] * step });
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
+      if (event.key === "Escape" && entry.drag?.keyboard) {
+        endKeyboard("cancel", event);
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault?.();
-      entry.annotation.onActivate?.(event, { id: entry.id });
+      event.stopPropagation?.();
+      if (endKeyboard("end", event)) return;
+      a.onActivate?.(event, { id: entry.id });
     };
-    const listeners = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: cancel, click, keydown: key };
+    const blur = (event) => {
+      endKeyboard("end", event);
+    };
+    const listeners = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: cancel, lostpointercapture: cancel, click, keydown: key, blur };
     for (const [type, fn] of Object.entries(listeners)) element.addEventListener(type, fn);
     entry.unwire = () => {
       for (const [type, fn] of Object.entries(listeners)) element.removeEventListener(type, fn);
@@ -292,6 +378,13 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
   };
 
   const drop = (entry) => {
+    // A handle that goes mid-drag ends the drag as a cancel: the caller's preview must not wait for an `end` that never comes.
+    if (entry.drag) {
+      const { drag } = entry;
+      entry.drag = null;
+      const here = drag.last ?? drag.from;
+      entry.annotation.onDrag?.({ phase: "cancel", point: here, dx: here.x - drag.from.x, dy: here.y - drag.from.y, event: undefined, id: entry.id, source: drag.keyboard ? "keyboard" : "pointer" });
+    }
     entry.cleanup?.();
     entry.unwire?.();
     entry.element.remove();
@@ -348,13 +441,16 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
       entry.element.setAttribute("aria-label", annotation.label);
     }
     paint(entry);
+    if (entries.get(id) !== entry) return handleFor(entry); // it could not be drawn and went (a window it names is gone)
     // Wired once per element: its handlers read the entry's current annotation, so an update needs no re-wiring.
     if (!entry.unwire) wire(entry);
     return handleFor(entry);
   };
 
   const linked = (a) => [...(a.windows ?? []), ...(a.rect?.window ? [a.rect.window] : []), ...(a.rects ?? []).flatMap((r) => (r?.window ? [r.window] : []))];
-  const dynamic = (a) => linked(a).length > 0 || typeof a.rect === "function" || (a.rects ?? []).some((r) => typeof r === "function") || typeof a.at === "function" || typeof a.a === "function" || typeof a.b === "function" || typeof a.point === "function" || a.kind === "guide" || a.kind === "outline" || a.logical === true;
+  // Anything that can move without the annotation changing: it names a window or a function, lives in another space
+  // (a scroll or a pan moves that space under it), is mirrored, or is a handle that a modal can make inert.
+  const dynamic = (a) => linked(a).length > 0 || (a.space !== undefined && a.space !== "stage") || (a.kind === "handle" && Boolean(wm)) || typeof a.rect === "function" || (a.rects ?? []).some((r) => typeof r === "function") || typeof a.at === "function" || typeof a.a === "function" || typeof a.b === "function" || typeof a.point === "function" || a.kind === "guide" || a.kind === "outline" || a.logical === true;
 
   const refresh = () => {
     if (disposedFlag) return;
@@ -376,6 +472,9 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
   const Observer = view?.ResizeObserver ?? globalThis.ResizeObserver;
   const observer = Observer ? new Observer(scheduled) : null;
   observer?.observe(root);
+  // A viewport or desktop annotation moves when the page scrolls or the window resizes (a scroll in any ancestor too, so capture).
+  view?.addEventListener?.("scroll", scheduled, true);
+  view?.addEventListener?.("resize", scheduled);
 
   const scope = (session) => ({
     show: (annotation) => put(annotation, session),
@@ -460,18 +559,61 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
      */
     dragPreview(build) {
       if (typeof build !== "function") throw new TypeError("dragPreview(build): build must be a function.");
-      let session = null;
+      // One session per drag (the adapter hands each drag its own `overlay` element), so two `attachInput`s, or two
+      // drags in a row, never share one.
+      const sessions = new WeakMap();
+      const alone = {};
       return (context) => {
+        const key = context.overlay ?? alone;
         if (context.phase === "end") {
+          const session = sessions.get(key);
           if (context.intent || context.drop) session?.commit();
           else session?.cancel();
-          session = null;
+          sessions.delete(key);
           return;
         }
-        session ??= api.session("drag");
+        let session = sessions.get(key);
+        if (!session || session.ended) sessions.set(key, (session = api.session("drag")));
         const made = build(context);
         session.set(made == null ? [] : Array.isArray(made) ? made : [made]);
       };
+    },
+    /**
+     * Draw what `build({ intent, command, state, events, id })` returns (an annotation or a list) for as long as a gesture
+     * of `wm` is live: the commands the manager runs carry a gesture `intent` (`start`/`update` open and redraw, `commit`,
+     * `cancel` and `restore` clear), so a preview clears on whatever ends the gesture, a move, a resize, a snap, a refused
+     * commit's cancel, not only a drop-intent drag. `dragPreview` stays the hook for drop, snap and workspace intents. One
+     * session per gesture id. Returns a disposable (also released with the overlay).
+     */
+    gesturePreview(build, { kinds } = {}) {
+      if (typeof build !== "function") throw new TypeError("gesturePreview(build): build must be a function.");
+      if (!wm?.subscribeGestures) throw new TypeError("gesturePreview needs createOverlay({ wm }).");
+      const live = new Map();
+      const end = (key, how) => {
+        const session = live.get(key);
+        live.delete(key);
+        session?.[how]();
+      };
+      // Through the manager's gesture channel: a `commit` that changes nothing sends no state notification.
+      const off = wm.subscribeGestures(({ intent, command, result }) => {
+        if (disposedFlag || (kinds && !kinds.includes(intent.kind))) return;
+        const key = intent.id ?? `${command.type}:${command.id}`;
+        if (intent.phase === "commit") end(key, "commit");
+        else if (intent.phase === "cancel" || intent.phase === "restore") end(key, "cancel");
+        else if (intent.phase === "start" || intent.phase === "update") {
+          let session = live.get(key);
+          if (!session || session.ended) live.set(key, (session = api.session(`gesture-${key}`)));
+          const made = build({ intent, command, state: wm.getState(), events: result.events, id: command.id });
+          session.set(made == null ? [] : Array.isArray(made) ? made : [made]);
+        }
+      });
+      const preview = makeDisposable({}, () => {
+        adapters.delete(preview);
+        off();
+        for (const key of [...live.keys()]) end(key, "cancel");
+      });
+      adapters.add(preview);
+      return preview;
     },
   };
 
@@ -479,8 +621,12 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     disposedFlag = true;
     unsubscribe?.();
     observer?.disconnect();
+    view?.removeEventListener?.("scroll", scheduled, true);
+    view?.removeEventListener?.("resize", scheduled);
+    for (const adapter of [...adapters]) adapter.dispose();
     for (const entry of [...entries.values()]) drop(entry);
     layer.remove();
+    restorePosition?.();
   }, ["detach", "destroy"]);
   if (wm?.own) {
     try {

@@ -17,8 +17,8 @@ import { bspInsert, bspRemove, bspSetRatio, bspRotate, bspNodeAt, bspSetRatioAt,
 import { treeFrom, treeFromBsp, treeSetSizesAt, treeReconcile, treeIds, treeResolveShown } from "../layouts/tree.mjs";
 import { modalTarget, descendantsOf, focusable, isVisible, isBlocked, isDescendantOf, isSticky, fullscreenWindow, visibleWindows, shownTiledIds } from "./queries.mjs";
 import { dropHandlers, swapWindows, DRAG_MODES, isDroppable } from "./drops.mjs";
-import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, findRule, hasContinuous, CONTINUOUS_FIELDS, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
-import { reconcilePolicies, bindPolicyRunner } from "./policy.mjs";
+import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, findRule, CONTINUOUS_FIELDS, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
+import { reconcilePolicies, claimsOf } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
@@ -324,13 +324,12 @@ const handlers = {
     if (command.mode !== undefined && !MODES.includes(command.mode)) return rejected(state, command, "unknown-mode");
     let win = createWindowRecord(command, state);
     // Creation defaults: the enabled rules that match, lowest priority first. Continuous rules are kept by
-    // `reconcilePolicies` after the command; a field this command set itself is never theirs.
+    // `reconcilePolicies` after the command; a field (a placement key) this command set itself is never theirs.
     const appliedRules = effectiveRules(state, win, { lifetime: "creation" });
     if (appliedRules.length) win = applyRulePatch(win, foldRuleSets(state, appliedRules), command);
-    if (hasContinuous(state.config.rules)) {
-      const claimed = CONTINUOUS_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(command, field));
-      if (claimed.length) win = { ...win, policy: Object.fromEntries(claimed.map((field) => [field, { overridden: true }])) };
-    }
+    // What the command set itself is the user's, whichever rules exist now or later (placement: key by key).
+    const claims = claimsOf(command);
+    if (claims) win = { ...win, policy: claims };
     if (!state.workspaces[win.workspace]) return rejected(state, command, "unknown-workspace");
     // A modal dialog on another workspace than its parent would block a window the user can see with a dialog they cannot.
     if (win.modal && win.parent && state.windows[win.parent].workspace !== win.workspace) {
@@ -619,10 +618,15 @@ const handlers = {
     const win = state.windows[command.id];
     if (!win) return rejected(state, command, "unknown-window");
     if (!CONTINUOUS_FIELDS.includes(command.field)) return rejected(state, command, "invalid-field");
-    if (!win.policy?.[command.field]?.overridden) return result(state);
+    const held = win.policy?.[command.field];
+    if (!held?.overridden && !held?.claimed) return result(state);
+    // A ruled lease that only carries claimed keys keeps the rule's part; an override or a bare claim goes.
+    const { claimed: _keys, ...ruledPart } = held;
+    const keepLease = !held.overridden && held.rule !== undefined ? { ...win.policy, [command.field]: ruledPart } : null;
     const { [command.field]: _released, ...rest } = win.policy;
+    const policy = keepLease ?? rest;
     const { policy: _old, ...plain } = win;
-    const next = { ...state, windows: { ...state.windows, [win.id]: Object.keys(rest).length ? { ...plain, policy: rest } : plain } };
+    const next = { ...state, windows: { ...state.windows, [win.id]: Object.keys(policy).length ? { ...plain, policy } : plain } };
     return result(next, [{ type: "window/override-released", id: win.id, field: command.field }], [RENDER]);
   },
 
@@ -1443,6 +1447,8 @@ function setStatus(state, command, status) {
   if (!win) return rejected(state, command, "unknown-window");
   if (!STATUSES.includes(status)) return rejected(state, command, "unknown-status");
   if (win.status === status) return result(state);
+  // A hidden scratchpad window has no screen to take: it would stay fullscreen beside the one that has it.
+  if (status === "fullscreen" && win.workspace === null) return rejected(state, command, "not-on-workspace");
   let next = setWindow(state, win.id, { status });
   const events = [{ type: `window/status-changed`, id: win.id, status, previous: win.status }];
   if (status === "fullscreen") {
@@ -1494,21 +1500,38 @@ export const update = (state, command, extensions, options) => {
     try {
       const out = handler(state, command);
       if (out === null || typeof out !== "object" || out.state === null || typeof out.state !== "object") throw new TypeError("handler result");
-      return finish(state, command, policed(state, out), options);
+      return finish(state, command, policed(state, out, extensions, command), options);
     } catch {
       return reject(state, command, "handler-threw", options);
     }
   }
-  return finish(state, command, policed(state, handlers[command.type](state, command)), options);
+  return finish(state, command, policed(state, handlers[command.type](state, command), extensions, command), options);
 };
 
-// A structural policy changes a window through the handler a user's command would run.
-bindPolicyRunner((state, command) => handlers[command.type](state, command));
+/**
+ * Runs a command the way `update` would (the host's extension first, then the built-in handler; the manager's
+ * extensions include the geometry pipeline), for a structural policy: `{ state, events, effects }`, never throwing
+ * (a throw is a `handler-threw` rejection). While it runs no policy reconciles, so a policy never nests inside itself.
+ */
+let quiet = 0;
+export const policyRunner = (extensions) => (state, command) => {
+  const handler = extensions?.[command.type] ?? handlers[command.type];
+  quiet++;
+  try {
+    const out = handler(state, command);
+    if (out === null || typeof out !== "object" || out.state === null || typeof out.state !== "object") throw new TypeError("handler result");
+    return { ...out, events: out.events ?? [] };
+  } catch {
+    return { state, events: [{ type: "command/rejected", command: command.type, id: command.id, reason: "handler-threw", category: "failed" }], effects: [] };
+  } finally {
+    quiet--;
+  }
+};
 
 /** After an accepted command, keep continuous rule policies in step (a no-op unless some exist or the rules changed). */
-const policed = (before, out) => {
-  if (out.state === before || out.events?.some((event) => event.type === "command/rejected")) return out;
-  const policy = reconcilePolicies(before, out.state);
+const policed = (before, out, extensions, command) => {
+  if (quiet > 0 || out.state === before || out.events?.some((event) => event.type === "command/rejected")) return out;
+  const policy = reconcilePolicies(before, out.state, policyRunner(extensions), command);
   return policy ? { ...out, state: policy.state, events: [...(out.events ?? []), ...policy.events], effects: [...(out.effects ?? []), ...policy.effects, RENDER] } : out;
 };
 
