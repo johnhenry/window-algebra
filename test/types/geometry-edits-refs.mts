@@ -21,6 +21,7 @@ import {
   type ResolvedRect,
   type Size,
   type State,
+  type WindowManager,
   type WindowRef,
   type WindowTarget,
   type WindowRecord,
@@ -162,3 +163,14 @@ wm.activateWorkspace(ref);
 wm.dispatch({ type: "window/focus", id: ref });
 // @ts-expect-error numbers are not window ids
 wm.focus(3);
+
+// ---------------------------------------------------------------- review fixes: EditPatch accepts any Partial<Rect> (constrain#14)
+
+declare const editable: WindowManager;
+const anyPartialRect: Partial<Rect> = { x: 1, height: 3 };
+editable.edit("a", anyPartialRect);
+editable.edit("a", { x: "center", width: 4 });
+const asEdit: EditPatch = anyPartialRect;
+void asEdit;
+// @ts-expect-error a size is never "center"
+editable.edit("a", { width: "center" });

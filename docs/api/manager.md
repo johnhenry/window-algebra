@@ -132,10 +132,10 @@ wm.edit("a", { x: 40, y: 60 }, { gesture });   // optional metadata: gesture, im
 | `edit` | all four | `window/move` when no size field is present, otherwise `window/resize` (which also carries `x` and `y`) |
 
 - **Omitted fields are preserved.** A key that is absent or `undefined` never reaches the command, so `wm.log` holds exactly what was asked for.
-- **Atomic.** A mixed edit is one command: one event (`window/moved` or `window/resized`), one log entry, one undo step, one notification, one render. If any field is invalid the whole edit is rejected (`invalid-geometry`) and nothing changes. The size half goes through `constrainSize`, so the native limits (`minWidth`..`maxHeight`, aspect ratio, increments) and the `window/resized` placement (the constrained one) are the same as for `window/resize`.
-- **An empty patch is a no-op:** no command, log entry, undo step, notification or event; the result is `{ state, events: [], effects: [] }`. Naming a window that does not exist is still the `unknown-window` rejection.
+- **Atomic.** A mixed edit is one command: one event (`window/moved` for position only, otherwise `window/resized`; a mixed edit emits `window/resized` alone, and its `placement` carries the new position too, so a subscriber that tracks position should read `placement` from both events), one log entry, one undo step, one notification, one render. If any field is invalid the whole edit is rejected (`invalid-geometry`) and nothing changes. The size half goes through `constrainSize`, so the native limits (`minWidth`..`maxHeight`, aspect ratio, increments) and the `window/resized` placement (the constrained one) are the same as for `window/resize`.
+- **An empty patch is a no-op:** no command, log entry, undo step, notification or event; the result is `{ state, events: [], effects: [] }`. Naming a window that does not exist (or another manager's reference) is still reported as a rejection, under the method's own command type (`wm.resize("ghost", {})` is a `window/resize` rejection).
 - **Invalid values are rejections.** A non-number, a non-finite number, `null` or a negative size is `command/rejected` with reason `invalid-geometry` (and `onRejected` is called), as for any command.
-- **Programmer errors throw `TypeError`:** a patch that is not a plain object, an unknown key (`{ w: 3 }`), a key that belongs to the other method (`move("a", { width: 3 })`), and the removed positional form (`move("a", 10, 10)`, whose message points at [the migration guide](../migration/0.2.0.md)).
+- **Programmer errors throw `TypeError`:** a patch that is not a plain object (a `Date`, a `Map` or a class instance counts: it is never read as an empty patch), an unknown key (`{ w: 3 }`; TypeScript catches this only for object literals, so a non-literal patch with an excess key is this run-time `TypeError`), a key that belongs to the other method (`move("a", { width: 3 })`), and the removed positional form (`move("a", 10, 10)`, whose message points at [the migration guide](../migration/0.2.0.md)).
 - **Centering.** `"center"` is stored as a request, so the window stays centred through later size changes; a numeric `x` or `y` replaces it. Under `rtl`, `x` is the offset from the inline-start (right) edge; nothing is flipped for you (see [Geometry](./geometry.md#physical-and-logical-edges)).
 - **Metadata** (the optional third argument) is limited to `gesture`, `immediate` and `history`; it cannot change the command's `type` or `id`. Absolute runs sharing a `gesture` (`move` with both `x` and `y`, or all four fields of `resize`) still coalesce into one log entry.
 - **`simulate(command, state?)`** is unchanged and still takes commands: `wm.simulate({ type: "window/resize", id: "a", width: 300 })`. The methods above are sugar over `dispatch`, so multi-window atomicity (transactions) is a separate feature of the core, not of these methods.
@@ -159,7 +159,7 @@ JSON.stringify(a);              // "\"a\""
 
 | Situation | Behavior |
 | --- | --- |
-| Where it is accepted | Every convenience method that takes a window (`id`, `target`), plus `placement` and `rect`. `dispatch` and `simulate` also normalize a reference found in a command's `id` or `target` (types only allow strings there). |
+| Where it is accepted | Every convenience method that takes a window (`id`, `target`), plus `placement` and `rect`. `dispatch` and `simulate` also normalize a reference found in a command's `id`, `target`, `parent` or `anchor.to` (types only allow strings there). The pure `update` never sees one: it rejects an object where an id belongs as `invalid-id`. |
 | What gets logged | Plain ids. `wm.log`, history, `serialize()`, `simulate` results and `onRejected`'s `command` never contain a reference, so serialized commands stay portable and `replay(wm.origin, wm.log)` is unchanged. |
 | An id that does not exist | `wm.ref("ghost")` is allowed (a reference can be taken before `create`): `exists` is `false`, `window` is `undefined`, and `wm.refs` does not list it. Using it is the normal `unknown-window` rejection. `wm.ref("")` or a non-string throws `TypeError`. |
 | Immutable updates | `ref.window` is looked up in the current state each time, so it never retains an old record: a record you read earlier stays as it was, and `ref.window` is the new one. |
@@ -168,7 +168,7 @@ JSON.stringify(a);              // "\"a\""
 | Undo, redo, `load` | References follow the id: undoing a close makes `exists` `true` again; `load` of a saved state makes the references of its windows live. |
 | Another manager's reference | Refused as a `command/rejected` with reason `foreign-reference` (no state change, no log entry, `onRejected` is called). `wm.rect(foreign)` reports `{ available: false, reason: "foreign-reference" }`, `wm.placement(foreign)` is `undefined`, and `wm.ref(foreign)` throws `TypeError`. |
 
-**How this differs from the other kinds of reference.** A window reference identifies *which window*; it carries no position or size. A numeric `Rect` is a resolved rectangle ([Geometry](./geometry.md#requested-placement-and-resolved-rectangle)), and a Constrain expression reference (a symbolic `Rect<Expression>`, such as "the right edge of window `a`") is a *relationship* between geometry, resolved by Constrain, and is not interchangeable with a window reference. If a Constrain expression needs a window, give it `ref.id`. References keep a small per-id cache for the life of the manager (a few bytes per id ever referenced).
+**How this differs from the other kinds of reference.** A window reference identifies *which window*; it carries no position or size. A numeric `Rect` is a resolved rectangle ([Geometry](./geometry.md#requested-placement-and-resolved-rectangle)), and a Constrain expression reference (a symbolic `Rect<Expression>`, such as "the right edge of window `a`") is a *relationship* between geometry, resolved by Constrain, and is not interchangeable with a window reference. If a Constrain expression needs a window, give it `ref.id`. The manager keeps its references in a weak cache: while you hold a reference, `wm.ref(id)` returns that same object (including across close and re-creation); a reference nobody holds is collected, so ids that were only referenced transiently do not accumulate. `wm.refs` is one frozen array per state (`wm.refs === wm.refs` until the state changes).
 
 TypeScript: `WindowRef` is a branded interface (it cannot be forged from an object literal), `WindowTarget = string | WindowRef`, and `refs` is `readonly WindowRef[]`. A command's `id` stays `string`, so a reference passed to `dispatch` in a literal is a type error.
 
@@ -189,7 +189,7 @@ wm.rect("a");   // { available: true, rect: { x, y, width, height }, source: "me
 wm.rect("t");   // { available: false, reason: "tiled" }
 ```
 
-It uses the renderer's `measure()` first (`{ output }` reads that output's renderer instead of the focused one's), then the placement of a floating window, and reads no DOM itself. See [Geometry › Requested placement and resolved rectangle](./geometry.md#requested-placement-and-resolved-rectangle) for the reasons and when a measurement is required.
+It uses the renderer's `measure()` first (`{ output }` reads that output's renderer instead of the focused one's), then the placement of a floating window, and reads no DOM itself. A window that is not shown is `not-shown` even if a measurement exists. While a render is still waiting in the `schedule` (a deferred scheduler), the measurement describes the previous state, so it is **stale**: `wm.rect` ignores it, answers from the placement (or the unavailable reason) and adds `stale: true` to the result. Once the commit runs, the fresh measurement is used again. See [Geometry › Requested placement and resolved rectangle](./geometry.md#requested-placement-and-resolved-rectangle) for the reasons and when a measurement is required.
 
 ## History, log and replay
 
@@ -287,11 +287,11 @@ A token is only extended while nothing has been undone since. A gesture command 
 
 A function spec is never "unknown". The check also runs in `simulate`.
 
-It also refuses a [window reference](#window-references) that belongs to another manager, in any command's `id` or `target`:
+It also refuses a [window reference](#window-references) that belongs to another manager, in any command's `id`, `target`, `parent` or `anchor.to`:
 
 | Command | Checked field | Reason |
 | --- | --- | --- |
-| any | `id`, `target` | `foreign-reference` |
+| any | `id`, `target`, `parent`, `anchor.to` | `foreign-reference` |
 
 ## Snapshot and diff
 

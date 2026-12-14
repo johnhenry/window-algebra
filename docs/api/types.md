@@ -88,7 +88,7 @@ const both = createWindowManager({ extensions: { ...pingers, ...pongers } });   
 | `BuiltInHandlers`, `CustomHandlers<C>` | The two halves of a `HandlerMap`. |
 | `CommandHandler<C = any>` | `(state, command: C) => HandlerResult`. `HandlerResult` is `{ state, events?, effects? }`. |
 | `CommandsOf<H>` | The custom commands a map handles, read from the `command` parameter of each non-built-in handler. |
-| `defineHandlers<C>(map)` | The identity at run time (it only checks every value is a function). It type-checks a group of handlers against `C` so it can be spread elsewhere. |
+| `defineHandlers<C>(map)`, `defineHandlers(map)` | The identity at run time (it only checks every value is a function). It type-checks a group of handlers against `C` so it can be spread elsewhere; with no `<C>` it infers the commands from the annotated handlers, as `createWindowManager` does, and returns the map with its own type. |
 | `Extensions` | The loose `Record<string, CommandHandler>` for a registry built at run time. Accepted wherever a map is, and it yields `WindowManager<never>`, so a loose registry does not widen what `dispatch` accepts. |
 
 **Overrides.** A later key in a spread replaces an earlier one (`{ ...base, "window/move": mine }`), and the replacement is checked against the built-in command: a `window/move` handler that declares `command: Ping` is an error. At run time the override replaces the built-in handler and `COMMANDS` still lists only the built-ins.
@@ -100,9 +100,10 @@ update(state, { type: "my/ping", n: 1 }, pingers);           // ok
 update(state, { type: "my/pong", label: "x" }, pingers);     // error: no handler for my/pong
 update(state, { type: "my/ping", n: "1" }, pingers);         // error: payload
 update(state, { type: "my/ping", n: 1 });                    // error: without extensions it is a typo
+update(state, { type: "window/move", id: "a", x: "bogus" }, {}); // error: a built-in payload is always checked
 ```
 
-**Rules of the road.** A handler's second parameter must be annotated, or named by `createWindowManager<C>`, for `C` to be known: with neither, its `command` is typed `never`, so reading a field of it is a compile error rather than a silent `any`, and the handler contributes no command to `C`. An unannotated *first* parameter is fine. In the inferred form, put `extensions` before context-sensitive options like `onEffect`.
+**Rules of the road.** A handler's second parameter must be annotated, or named by `createWindowManager<C>`, for `C` to be known: with neither, its `command` is typed `never`, so reading a field of it is a compile error rather than a silent `any`, and the handler contributes no command to `C`. An unannotated *first* parameter is fine. The key must name the command its handler takes: a `Pong` handler filed under `"my/ping"` is an error. `createWindowManager<Ping>()` and `createWindowManager<Ping>({})` are errors too: naming custom commands means supplying their handlers. `EditPatch` is `Partial<Rect<number>>` with `"center"` allowed for `x` and `y`, so any `Partial<Rect>` is a valid patch. In the inferred form, put `extensions` before context-sensitive options like `onEffect`.
 
 ## Events and effects
 

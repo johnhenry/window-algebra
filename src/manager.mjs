@@ -13,6 +13,7 @@ import { immediateScheduler } from "./browser/scheduler.mjs";
 import { DROPS, dropHandlers } from "./state/drops.mjs";
 import { migrate } from "./state/migrate.mjs";
 import { placementOf, windowGeometry } from "./geometry/space.mjs";
+import { createRefCache } from "./ref-cache.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
 const REF_OWNERS = new WeakMap();
@@ -34,7 +35,8 @@ const geometryFields = (method, patch) => {
   if (typeof patch === "number" || typeof patch === "string") {
     throw new TypeError(`wm.${method}(id, patch) takes an object patch since 0.2.0, not positional arguments (${MIGRATION}); e.g. { ${FIELDS[method].join(", ")} }.`);
   }
-  if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
+  const proto = patch === null || typeof patch !== "object" ? undefined : Object.getPrototypeOf(patch);
+  if (proto !== Object.prototype && proto !== null) {
     throw new TypeError(`wm.${method}(id, patch) takes an object patch with some of { ${FIELDS[method].join(", ")} } (${MIGRATION}).`);
   }
   const fields = {};
@@ -170,26 +172,25 @@ export const createWindowManager = ({
   // Window references: one frozen object per id, owned by this manager. A reference is an identity (the id),
   // never a snapshot of the record, so it survives updates, close, recreation, undo/redo and `load`.
   const token = Symbol("window-algebra manager");
-  const refCache = new Map();
-  const refFor = (id) => {
-    let ref = refCache.get(id);
-    if (!ref) {
-      ref = Object.freeze({
-        id,
-        get exists() {
-          return Object.hasOwn(getState().windows, id);
-        },
-        get window() {
-          return Object.hasOwn(getState().windows, id) ? getState().windows[id] : undefined;
-        },
-        toJSON: () => id,
-        toString: () => id,
-      });
-      REF_OWNERS.set(ref, token);
-      refCache.set(id, ref);
-    }
+  const refCache = createRefCache((id) => {
+    const ref = Object.freeze({
+      id,
+      get exists() {
+        return Object.hasOwn(getState().windows, id);
+      },
+      get window() {
+        return Object.hasOwn(getState().windows, id) ? getState().windows[id] : undefined;
+      },
+      toJSON: () => id,
+      toString: () => id,
+    });
+    REF_OWNERS.set(ref, token);
     return ref;
-  };
+  });
+  const refFor = (id) => refCache.get(id);
+  // `wm.refs` is one frozen array per state, so it is `===` to itself until the state changes.
+  let refsState;
+  let refsList;
   const makeRef = (target) => {
     if (target !== null && typeof target === "object" && REF_OWNERS.has(target)) {
       if (REF_OWNERS.get(target) !== token) throw new TypeError("That window reference belongs to another manager.");
@@ -210,7 +211,8 @@ export const createWindowManager = ({
   const geometryMethod = (method) => (target, patch, meta) => {
     const fields = geometryFields(method, patch);
     const command = {
-      ...(method === "move" || !("width" in fields || "height" in fields) ? { type: "window/move" } : { type: "window/resize" }),
+      // A position-only change is `window/move`; `resize` is always `window/resize` (also for an empty patch's rejection).
+      type: method === "move" || (method === "edit" && !("width" in fields || "height" in fields)) ? "window/move" : "window/resize",
       id: target,
       ...fields,
       ...metaOf(meta),
@@ -232,11 +234,23 @@ export const createWindowManager = ({
   // resize is never fighting a view transition for the element's position.
   const isImmediate = (command) => command?.gesture != null || command?.immediate === true;
 
+  // Which render requests have been committed. A scheduler may delay a commit (or coalesce several into the
+  // last one, so counting tasks would leak); while a newer request than the last committed one is outstanding,
+  // a renderer's `measure()` still describes an older state, so `wm.rect` treats it as stale.
+  let requested = 0;
+  let committed = 0;
+  const scheduleCommit = (seq, commit) =>
+    schedule(() => {
+      committed = Math.max(committed, seq);
+      commit();
+    });
+
   const render = (command) => {
     const opts = { immediate: isImmediate(command) };
-    if (renderer) schedule(() => renderer.commit(present().render, opts));
+    const seq = (requested += 1);
+    if (renderer) scheduleCommit(seq, () => renderer.commit(present().render, opts));
     for (const [outputId, r] of rendererMap) {
-      schedule(() => r.commit(present(getState(), { output: outputId }).render, opts));
+      scheduleCommit(seq, () => r.commit(present(getState(), { output: outputId }).render, opts));
     }
   };
 
@@ -267,14 +281,22 @@ export const createWindowManager = ({
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
     let command = input;
     let foreign = false;
-    for (const key of ["id", "target"]) {
-      const value = input[key];
-      if (value !== null && typeof value === "object" && REF_OWNERS.has(value)) {
-        if (REF_OWNERS.get(value) !== token) foreign = true;
+    // Replace one reference with its id (copying the command on first write).
+    const plain = (value, write) => {
+      if (value === null || typeof value !== "object" || !REF_OWNERS.has(value)) return;
+      if (REF_OWNERS.get(value) !== token) foreign = true;
+      write(value.id);
+    };
+    for (const key of ["id", "target", "parent"]) {
+      plain(input[key], (id) => {
         if (command === input) command = { ...input };
-        command[key] = value.id;
-      }
+        command[key] = id;
+      });
     }
+    plain(input.anchor?.to, (id) => {
+      if (command === input) command = { ...input };
+      command.anchor = { ...command.anchor, to: id };
+    });
     return { command, foreign };
   };
 
@@ -471,7 +493,12 @@ export const createWindowManager = ({
     ref: makeRef,
     /** References to every window in the current state, in state order. */
     get refs() {
-      return Object.freeze(Object.keys(getState().windows).map(refFor));
+      const current = getState();
+      if (refsState !== current) {
+        refsState = current;
+        refsList = Object.freeze(Object.keys(current.windows).map(refFor));
+      }
+      return refsList;
     },
     /** A window's requested placement (its `x`/`y` may be `"center"` or a CSS length), or `undefined`. */
     placement(target) {
@@ -483,7 +510,8 @@ export const createWindowManager = ({
       const t = resolveTarget(target);
       if (t.foreign) return { available: false, reason: "foreign-reference" };
       // With several outputs, name the one whose renderer measured the window (default: the focused output's).
-      return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage });
+      // A render still waiting in the scheduler means the measurement predates the current state: say so.
+      return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });
     },
     setMode: (id, mode) => dispatch({ type: "window/set-mode", id, mode }),
     toggleFloating: command("window/toggle-floating"),

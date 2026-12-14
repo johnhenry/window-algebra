@@ -1,6 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { createWindowManager, replay } from "../src/index.mjs";
+import { createWindowManager, createState, replay, update } from "../src/index.mjs";
+import { spawnSync } from "node:child_process";
 
 const make = (options = {}) => {
   const wm = createWindowManager({ history: true, ...options });
@@ -174,11 +175,91 @@ describe("stable manager-owned window references (#23)", () => {
     assert.equal(wm.placement(foreign), undefined);
   });
 
+  test("refs in create's parent and anchor.to are stored as plain ids: modal blocking and the close cascade work", () => {
+    const wm = make();
+    const a = wm.ref("a");
+    wm.create({ id: "dlg", parent: a, role: "dialog", modal: true });
+    wm.create({ id: "tip", role: "tooltip", anchor: { to: wm.ref("b"), side: "top" } });
+    assert.equal(wm.getState().windows.dlg.parent, "a");
+    assert.equal(typeof wm.getState().windows.dlg.parent, "string");
+    assert.equal(wm.getState().windows.tip.anchor.to, "b");
+    assert.equal(typeof wm.getState().windows.tip.anchor.to, "string");
+    assert.deepEqual(JSON.parse(JSON.stringify(wm.log)).map((c) => c.parent ?? c.anchor?.to).filter(Boolean), ["a", "b"]);
+    assert.ok(wm.log.every((c) => c.parent === undefined || typeof c.parent === "string"));
+    // the modal dialog blocks its parent, as it would with a plain id
+    assert.equal(wm.focus("a").events.some((e) => e.type === "window/focused" && e.id === "a"), false);
+    // closing the parent closes the dialog
+    wm.close("dlg");
+    wm.create({ id: "kid", parent: a });
+    wm.close(a);
+    assert.equal("kid" in wm.getState().windows, false);
+    assert.deepEqual(replay(wm.origin, wm.log), wm.getState());
+  });
+
+  test("a foreign ref as parent or anchor.to is a foreign-reference rejection", () => {
+    const wm = make();
+    const foreign = make().ref("a");
+    const before = wm.getState();
+    assert.equal(wm.create({ id: "x", parent: foreign }).events[0].reason, "foreign-reference");
+    assert.equal(wm.create({ id: "y", anchor: { to: foreign } }).events[0].reason, "foreign-reference");
+    assert.equal(wm.getState(), before);
+    assert.equal(wm.log.length, 2);
+  });
+
+  test("the pure core rejects a non-string id, target or parent instead of coercing it", () => {
+    const state = replay(createState(), [{ type: "window/create", id: "a" }, { type: "window/create", id: "b" }]);
+    const ref = { id: "a", toString: () => "a" };
+    for (const command of [
+      { type: "window/focus", id: ref },
+      { type: "window/close", id: 5 },
+      { type: "window/swap", id: "a", target: ref },
+      { type: "window/create", id: "c", parent: ref },
+      { type: "window/create", id: "d", anchor: { to: ref } },
+    ]) {
+      const out = update(state, command);
+      assert.equal(out.state, state, command.type);
+      assert.equal(out.events[0].type, "command/rejected");
+      assert.equal(out.events[0].reason, "invalid-id");
+    }
+    assert.notEqual(update(state, { type: "window/focus", id: "a" }).state, state);
+  });
+
   test("a ref is an identity, not a rectangle: it carries no geometry of its own", () => {
     const wm = make();
     const a = wm.ref("a");
     assert.equal(a.x, undefined);
     assert.equal(a.width, undefined);
     assert.deepEqual(Object.keys(a).sort(), ["exists", "id", "toJSON", "toString", "window"]);
+  });
+});
+
+describe("review fixes for window references (#23)", () => {
+  test("wm.refs is one frozen array per state: identical while the state is unchanged, fresh after a change", () => {
+    const wm = make();
+    assert.equal(wm.refs, wm.refs);
+    const before = wm.refs;
+    wm.create({ id: "c" });
+    assert.notEqual(wm.refs, before);
+    assert.equal(wm.refs, wm.refs);
+    assert.deepEqual(wm.refs.map((r) => r.id), ["a", "b", "c"]);
+    assert.equal(wm.refs[0], before[0], "the references themselves stay identical");
+  });
+
+  test("the reference cache is weak: transient ids are collected, a held reference keeps its identity", () => {
+    const script = `
+      import { createRefCache } from ${JSON.stringify(new URL("../src/ref-cache.mjs", import.meta.url).href)};
+      const cache = createRefCache((id) => Object.freeze({ id }));
+      const held = cache.get("held");
+      for (let i = 0; i < 5000; i += 1) cache.get("transient-" + i);
+      if (cache.size !== 5001) throw new Error("setup: " + cache.size);
+      for (let round = 0; round < 5 && cache.size > 10; round += 1) {
+        globalThis.gc();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (cache.size > 10) throw new Error("transient references were not evicted: " + cache.size);
+      if (cache.get("held") !== held) throw new Error("a held reference lost its identity");
+    `;
+    const out = spawnSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", script], { encoding: "utf8" });
+    assert.equal(out.status, 0, out.stderr);
   });
 });

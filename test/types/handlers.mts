@@ -186,3 +186,57 @@ update(state, { type: "my/ping", n: 1 }, registry);
 // Nothing above imports anything but this package. A solver that wants to register commands gets the same types:
 export const registerWith = <C extends { type: string }>(handlers: HandlerMap<C>): WindowManager<C> => createWindowManager<C>({ extensions: handlers });
 registerWith<Ping>(pingHandler).dispatch({ type: "my/ping", n: 3 });
+
+// ---------------------------------------------------------------- review fixes: built-ins stay checked beside an extensions argument
+
+// A built-in command is checked against its own payload whatever the `extensions` argument is.
+update(state, { type: "window/move", id: "a", x: 5 }, {});
+update(state, { type: "window/move", id: "a", x: 5 }, pingHandler);
+// @ts-expect-error a bogus built-in payload is not rescued by an (empty) extensions map
+update(state, { type: "window/move", id: "a", x: "bogus" }, {});
+// @ts-expect-error nor by a map that handles another command
+update(state, { type: "window/move", id: "a", x: "bogus" }, pingHandler);
+// @ts-expect-error a built-in command with a missing required field
+update(state, { type: "window/focus" }, {});
+// @ts-expect-error the same for reduce
+reduce(state, { type: "window/move", id: "a", x: "bogus" }, {});
+// @ts-expect-error reduce, missing field
+reduce(state, { type: "window/focus" }, pingHandler);
+// @ts-expect-error replay, bogus built-in payload in the list
+replay(state, [{ type: "window/move", id: "a", x: "bogus" }], {});
+// @ts-expect-error replay, missing field among valid custom commands
+replay(state, [{ type: "window/focus" }, { type: "my/ping", n: 1 }], pingHandler);
+// A mixed list of valid built-ins and customs still compiles.
+replay(state, [{ type: "window/focus", id: "a" }, { type: "my/ping", n: 1 }], pingHandler);
+
+// ---------------------------------------------------------------- review fixes: declared customs need handlers, keys tie to types
+
+// @ts-expect-error `Ping` is declared but no options (so no handler) are given
+createWindowManager<Ping>();
+// @ts-expect-error empty options: still no handler for `Ping`
+createWindowManager<Ping>({});
+// @ts-expect-error other options, no extensions
+createWindowManager<Ping>({ history: true });
+// Declared customs with their handlers, and no customs with none, are fine.
+createWindowManager<Ping>({ extensions: pingHandler });
+createWindowManager({ history: true });
+createWindowManager();
+// @ts-expect-error the key "my/ping" holds a handler for Pong: the key must match the command's type
+createWindowManager({ extensions: { "my/ping": (s: State, command: Pong) => ({ state: s }) } });
+// @ts-expect-error the same through a spread
+createWindowManager({ extensions: { ...pingers, "my/ping": (s: State, command: Pong) => ({ state: s }) } });
+// @ts-expect-error a spread that leaves a declared command unhandled
+createWindowManager<Ping | Pong>({ extensions: { ...pingers } });
+// @ts-expect-error a misfiled handler inside defineHandlers is caught the same way
+defineHandlers({ "my/ping": (s: State, command: Pong) => ({ state: s }) });
+// The key matched to its command type still infers.
+createWindowManager({ extensions: { ...pingers, ...pongers } }).dispatch({ type: "my/pong", label: "x" });
+
+// ---------------------------------------------------------------- review fixes: defineHandlers infers from annotated handlers
+
+const defined = defineHandlers({ "my/ping": (s: State, command: Ping) => ({ state: s, events: [], effects: command.n > 0 ? [{ type: "render" as const }] : [] }) });
+createWindowManager({ extensions: defined }).dispatch({ type: "my/ping", n: 1 });
+const definedBoth = defineHandlers({ ...defined, "my/pong": (s: State, command: Pong) => ({ state: s }) });
+createWindowManager({ extensions: definedBoth }).dispatch({ type: "my/pong", label: "x" });
+const fromDefined: CommandsOf<typeof defined> = { type: "my/ping", n: 1 };
+void fromDefined;

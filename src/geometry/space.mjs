@@ -26,7 +26,7 @@ export const placementOf = (state, id) => state?.windows?.[id]?.placement;
 
 /**
  * One placement coordinate as a number along an axis of `extent` px, for a window of `length` px. Numbers pass
- * through; `"center"`, `"<n>px"` and `"<n>%"` (of the stage) resolve; every other string (`calc()`, `vw`, `em`,
+ * through; `"center"` and `"<n>px"` resolve; `"<n>%"` is a percentage of the window's *own* size (the renderer places it with CSS `translate`, whose percentages refer to the element's own box, not the stage); every other string (`calc()`, `vw`, `em`,
  * ...) is a CSS length only the browser can resolve. `null` means unresolvable; `NaN` means the stage was needed.
  */
 const coordinate = (value, length, extent) => {
@@ -37,7 +37,7 @@ const coordinate = (value, length, extent) => {
   const px = /^(-?\d+(?:\.\d+)?)px$/.exec(text);
   if (px) return Number(px[1]);
   const percent = /^(-?\d+(?:\.\d+)?)%$/.exec(text);
-  if (percent) return extent === undefined ? Number.NaN : (Number(percent[1]) / 100) * extent;
+  if (percent) return (Number(percent[1]) / 100) * length;
   return null;
 };
 
@@ -45,7 +45,7 @@ const coordinate = (value, length, extent) => {
  * Resolve a requested placement to a numeric rectangle in the stage's own space (physical axes, origin at the
  * stage's top-left), without reading the DOM. `x` is measured from the inline-start edge, so under `rtl` it is
  * mirrored against the stage width. Returns `{ available: true, rect }`, or `{ available: false, reason }` with
- * `"css-placement"` (a length only CSS can resolve) or `"no-stage"` (centering, a percentage or `rtl` needs the
+ * `"css-placement"` (a length only CSS can resolve) or `"no-stage"` (centering or `rtl` needs the
  * stage size and none was given). Never throws.
  *
  * @param {{ x: number|string, y: number|string, width: number, height: number }} placement
@@ -66,7 +66,7 @@ export const resolvePlacement = (placement, stage, { direction = "ltr" } = {}) =
 /**
  * The numeric rectangle of a window in its stage's space, or the reason there is none. Order of answers:
  *
- * 1. a `measured` rect (the renderer's `measure()`), exact and always preferred: `source: "measured"`;
+ * 1. a `measured` rect (the renderer's `measure()`), exact and preferred over everything but `not-shown`: `source: "measured"`;
  * 2. a floating window's requested placement, resolved against `stage`: `source: "placement"`;
  * 3. a maximized or fullscreen window's stage rectangle (needs `stage`): `source: "stage"`;
  * 4. otherwise `{ available: false, reason }`: `"unknown-window"`, `"not-shown"` (minimized, popped out, on
@@ -75,26 +75,44 @@ export const resolvePlacement = (placement, stage, { direction = "ltr" } = {}) =
  *    CSS), `"css-placement"` (a CSS length in `placement`) or `"no-stage"` (the stage size is required). The manager adds
  *    `"foreign-reference"` for a reference that belongs to another manager.
  *
+ * `not-shown` outranks a measurement (a window nothing is mounted for has no rectangle, whatever a stale
+ * measurement says). With `stale: true` (the manager sets it while a render commit is still pending, so the
+ * measurement describes the previous state) the measurement is ignored and the answer carries `stale: true`.
+ *
  * @param {object} state
  * @param {string} id
- * @param {{ measured?: Record<string, object>, stage?: { width: number, height: number } }} [options]
+ * @param {{ measured?: Record<string, object>, stage?: { width: number, height: number }, stale?: boolean }} [options]
  */
-export const windowGeometry = (state, id, { measured, stage } = {}) => {
+export const windowGeometry = (state, id, { measured, stage, stale = false } = {}) => {
   const win = state?.windows?.[id];
   if (!win) return unavailable("unknown-window");
-  const m = measured?.[id];
-  if (m && [m.x, m.y, m.width, m.height].every(finite)) return available({ x: m.x, y: m.y, width: m.width, height: m.height }, "measured");
   if (!isVisible(state, id)) return unavailable("not-shown");
+  const m = measured?.[id];
+  const usable = m && [m.x, m.y, m.width, m.height].every(finite);
+  if (usable && !stale) return available({ x: m.x, y: m.y, width: m.width, height: m.height }, "measured");
+  const answer = placed(state, win, id, stage);
+  return usable && stale ? { ...answer, stale: true } : answer;
+};
+
+/** The answer without a measurement: stage rectangle, CSS-decided, or the resolved placement. */
+const placed = (state, win, id, stage) => {
   if (win.status === "maximized" || win.status === "fullscreen") {
     return finite(stage?.width) && finite(stage?.height) ? available({ x: 0, y: 0, width: stage.width, height: stage.height }, "stage") : unavailable("no-stage");
   }
   if (inTiledBase(state, win)) return unavailable("tiled");
-  const positioned = win.role === "dialog" || win.role === "sheet" || win.role === "notification" || (["popover", "menu", "tooltip"].includes(win.role) && (win.anchor?.to || win.parent));
+  // Mirrors `derive`'s presentFloating: a popover, menu or tooltip is anchored only to `anchor.to` or a *visible* parent.
+  const anchored = win.anchor?.to || (win.parent && isVisible(state, win.parent));
+  const positioned = win.role === "dialog" || win.role === "sheet" || win.role === "notification" || (["popover", "menu", "tooltip"].includes(win.role) && anchored);
   if (positioned) return unavailable("css-positioned");
   return resolvePlacement(win.placement, stage, { direction: state.config?.direction });
 };
 
 // ------------------------------------------------------------------ physical and logical edges
+
+/** Under `rtl` the mirror needs the stage width: say so plainly instead of failing on `undefined.width`. */
+const needStage = (stage, direction, name) => {
+  if (rtl(direction) && !finite(stage?.width)) throw new TypeError(`${name}() needs the stage size ({ width, height }) under rtl.`);
+};
 
 /** The physical edge (`left`, `right`, `top`, `bottom`) a logical edge is on in a given direction. */
 export const physicalEdge = (edge, direction = "ltr") =>
@@ -112,6 +130,7 @@ export const physicalEdges = (rect) => ({ left: rect.x, right: rect.x + rect.wid
  * placement's `x` means, `blockStart` is `y`. `rect` is physical (left-origin) and `stage` gives the size.
  */
 export const logicalEdges = (rect, stage, direction = "ltr") => {
+  needStage(stage, direction, "logicalEdges");
   const physical = physicalEdges(rect);
   return {
     inlineStart: rtl(direction) ? stage.width - physical.right : physical.left,
@@ -126,7 +145,10 @@ export const logicalEdges = (rect, stage, direction = "ltr") => {
  * `getBoundingClientRect` report) and from the inline-start edge (logical, what `placement.x` means). The
  * two are the same under `ltr` and mirror images under `rtl`, so this is its own inverse.
  */
-export const mirrorInline = (rect, stage, direction = "ltr") => (rtl(direction) ? { ...rect, x: stage.width - rect.x - rect.width } : { ...rect });
+export const mirrorInline = (rect, stage, direction = "ltr") => {
+  needStage(stage, direction, "toLogicalRect/toPhysicalRect");
+  return rtl(direction) ? { ...rect, x: stage.width - rect.x - rect.width } : { ...rect };
+};
 
 /** A physical (left-origin) rectangle as a placement-style rectangle whose `x` is from the inline-start edge. */
 export const toLogicalRect = mirrorInline;

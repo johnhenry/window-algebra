@@ -41,10 +41,14 @@ describe("placement versus resolved rectangle (#21)", () => {
     });
   });
 
-  test("centering, percentages and px strings resolve against the stage; without one the answer is no-stage", () => {
-    const p = { x: "center", y: "25%", width: 300, height: 200 };
+  test("centering resolves against the stage (no stage: no-stage); percentages are of the window's own size", () => {
+    const p = { x: "center", y: 25, width: 300, height: 200 };
     assert.deepEqual(resolvePlacement(p, undefined), { available: false, reason: "no-stage" });
-    assert.deepEqual(resolvePlacement(p, STAGE).rect, { x: 350, y: 150, width: 300, height: 200 });
+    assert.deepEqual(resolvePlacement(p, STAGE).rect, { x: 350, y: 25, width: 300, height: 200 });
+    // CSS `translate: 50% 10%` moves by half the element's own width and a tenth of its own height.
+    const pct = { x: "50%", y: "10%", width: 200, height: 100 };
+    assert.deepEqual(resolvePlacement(pct).rect, { x: 100, y: 10, width: 200, height: 100 });
+    assert.deepEqual(resolvePlacement(pct, STAGE).rect, { x: 100, y: 10, width: 200, height: 100 });
     assert.deepEqual(resolvePlacement({ x: "12px", y: "-4px", width: 1, height: 1 }).rect, { x: 12, y: -4, width: 1, height: 1 });
   });
 
@@ -214,5 +218,62 @@ describe("coordinate spaces: stage, output, viewport, world (#21)", () => {
     const spaces = createCoordinateSpaces({ outputs: { primary: { viewport: { x: 0, y: 0, scale: 0.5 } } } });
     const physical = resolvePlacement(placement, STAGE, { direction: "rtl" }).rect;
     assert.deepEqual(spaces.convertRect(physical, "stage", "viewport"), { x: 330, y: 25, width: 150, height: 100 });
+  });
+});
+
+describe("review fixes for resolved geometry (#21)", () => {
+  const measured = { f: { x: 1, y: 2, width: 3, height: 4 } };
+
+  test("wm.rect: a measurement is stale while a commit is pending (deferred scheduler), so the placement answers and says so", () => {
+    const queue = [];
+    const wm = createWindowManager({ state: make(), schedule: (task) => queue.push(task), renderer: { commit() {}, measure: () => measured } });
+    assert.equal(wm.rect("f").source, "measured", "nothing pending: the measurement is current");
+    wm.move("f", { x: 200 });
+    assert.equal(queue.length, 1);
+    const stale = wm.rect("f");
+    assert.equal(stale.source, "placement");
+    assert.equal(stale.rect.x, 200, "the new placement, not the old measured rect");
+    assert.equal(stale.stale, true);
+    queue.splice(0).forEach((task) => task());
+    assert.deepEqual(wm.rect("f"), { available: true, rect: measured.f, source: "measured" });
+  });
+
+  test("wm.rect: not-shown beats a measurement, stale or not", () => {
+    const wm = createWindowManager({ state: make([{ type: "window/minimize", id: "f" }]), renderer: { commit() {}, measure: () => measured } });
+    assert.deepEqual(wm.rect("f"), { available: false, reason: "not-shown" });
+    const windowed = windowGeometry(make([{ type: "window/minimize", id: "f" }]), "f", { measured, stage: STAGE });
+    assert.deepEqual(windowed, { available: false, reason: "not-shown" });
+  });
+
+  test("windowGeometry({ stale: true }) ignores the measurement and flags the answer; tiled stays unavailable", () => {
+    const state = make();
+    const out = windowGeometry(state, "f", { measured, stage: STAGE, stale: true });
+    assert.equal(out.source, "placement");
+    assert.equal(out.stale, true);
+    assert.deepEqual(windowGeometry(state, "t", { measured: { t: { x: 0, y: 0, width: 1, height: 1 } }, stale: true }), { available: false, reason: "tiled", stale: true });
+    assert.equal("stale" in windowGeometry(state, "f", { measured, stage: STAGE }), false);
+  });
+
+  test("popover, menu and tooltip placement follows derive: anchored (anchor.to or a visible parent) is CSS's, otherwise it floats", () => {
+    const place = { x: 10, y: 20, width: 100, height: 50 };
+    const state = make([
+      { type: "window/create", id: "bare", role: "popover", placement: place },
+      { type: "window/create", id: "child", role: "menu", parent: "f", placement: place },
+      { type: "window/create", id: "to", role: "tooltip", anchor: { to: "f" }, placement: place },
+    ]);
+    assert.equal(windowGeometry(state, "bare", { stage: STAGE }).source, "placement");
+    assert.deepEqual(windowGeometry(state, "child", { stage: STAGE }), { available: false, reason: "css-positioned" });
+    assert.deepEqual(windowGeometry(state, "to", { stage: STAGE }), { available: false, reason: "css-positioned" });
+    // Once the parent is minimized the child is not shown at all (not a floating fallback).
+    const hidden = replay(state, [{ type: "window/minimize", id: "f" }]);
+    assert.deepEqual(windowGeometry(hidden, "child", { stage: STAGE }), { available: false, reason: "not-shown" });
+  });
+
+  test("logicalEdges and mirrorInline under rtl need the stage: a clear TypeError, not a property-of-undefined crash", () => {
+    const rect = { x: 1, y: 2, width: 3, height: 4 };
+    assert.throws(() => logicalEdges(rect, undefined, "rtl"), { name: "TypeError", message: /stage/ });
+    assert.throws(() => toLogicalRect(rect, undefined, "rtl"), { name: "TypeError", message: /stage/ });
+    assert.deepEqual(toLogicalRect(rect, undefined, "ltr"), rect, "ltr never needs one");
+    assert.equal(logicalEdges(rect, STAGE, "ltr").inlineStart, 1);
   });
 });

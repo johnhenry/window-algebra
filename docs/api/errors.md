@@ -29,7 +29,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `handler-threw` | `update`: an extension handler threw, or returned a value that is not `{ state, ... }` |
 | `invalid-command` | `update`: a non-object command, or one without a string `type` |
 | `unknown-command` | `update`: no handler for `type` |
-| `invalid-id` | `update`: a name field (`id`, `target`, `to`, `parent`, `workspace`, `output`, `fallback`) that is an `Object.prototype` key such as `__proto__` or `constructor` |
+| `invalid-id` | `update`: a name field (`id`, `target`, `to`, `parent`, `workspace`, `output`, `fallback`) that is an `Object.prototype` key such as `__proto__` or `constructor`, or an `id`, `target`, `parent` or `anchor.to` that is an object (a window reference reached the pure core) or an `id`/`target` that is not a string |
 | `missing-id` | `window/create`, `workspace/create`, `workspace/rename` (`to`), `output/create` |
 | `duplicate-id` | `window/create`, `workspace/create`, `workspace/rename`, `output/create` |
 | `unknown-parent` | `window/create` (any parent that is not an existing window, including `NaN` or `""`) |

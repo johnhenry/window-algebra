@@ -62,16 +62,19 @@ export type GeometryUnavailableReason = "unknown-window" | "not-shown" | "tiled"
 export const GEOMETRY_UNAVAILABLE_REASONS: readonly GeometryUnavailableReason[];
 /** Where a resolved rectangle came from. */
 export type GeometrySource = "measured" | "placement" | "stage";
-/** A numeric rectangle, or an explicit statement that none can be known without measuring. */
+/**
+ * A numeric rectangle, or an explicit statement that none can be known without measuring. `stale: true` says a
+ * measurement was ignored because it predates the current state (a render is still pending).
+ */
 export type ResolvedRect =
-  | { available: true; rect: Rect; source: GeometrySource }
-  | { available: false; reason: GeometryUnavailableReason; rect?: undefined; source?: undefined };
+  | { available: true; rect: Rect; source: GeometrySource; stale?: true }
+  | { available: false; reason: GeometryUnavailableReason; rect?: undefined; source?: undefined; stale?: true };
 /** The requested placement of a window (a CSS length or `"center"` allowed in `x`/`y`), or `undefined` for an unknown id. */
 export function placementOf(state: State, id: string): Placement | undefined;
 /** Resolve a requested placement to a physical, stage-space rectangle without reading the DOM. */
 export function resolvePlacement(placement: Placement, stage?: Size, options?: { direction?: Direction }): ResolvedRect;
 /** A window's numeric rectangle in stage space (measured, else placement, else the reason there is none). */
-export function windowGeometry(state: State, id: string, options?: { measured?: Readonly<Record<string, Rect>>; stage?: Size }): ResolvedRect;
+export function windowGeometry(state: State, id: string, options?: { measured?: Readonly<Record<string, Rect>>; stage?: Size; stale?: boolean }): ResolvedRect;
 
 export type PhysicalEdge = "top" | "right" | "bottom" | "left";
 export type LogicalEdge = "block-start" | "inline-end" | "block-end" | "inline-start";
@@ -234,6 +237,13 @@ export type CustomHandlers<C extends { type: string }> = {
 export type HandlerMap<C extends { type: string } = never> = BuiltInHandlers & CustomHandlers<C>;
 /** The constraint `createWindowManager` infers a handler map's commands under: built-in keys narrowed, others annotated. */
 export type HandlersFor<H> = { [K in keyof H]: K extends CommandType ? CommandHandler<CommandOf<K>> : (state: State, command: never) => HandlerResult };
+/**
+ * Ties each non-built-in key to the command its handler declares: a handler whose `command` is not `{ type: K }`
+ * (filed under the wrong key) turns its own entry into `never`, so the map no longer type-checks.
+ */
+export type KeyTied<H> = {
+  [K in keyof H]: K extends CommandType ? unknown : H[K] extends (state: any, command: infer P, ...rest: any[]) => any ? ([P] extends [{ type: K }] ? unknown : never) : unknown;
+};
 /** The custom commands a handler map handles, read from the `command` parameter each non-built-in handler declares. */
 export type CommandsOf<H> = string extends keyof H
   ? never
@@ -243,21 +253,29 @@ export type LooseHandlers = BuiltInHandlers & { [key: string]: CommandHandler<ne
 
 /** Check a group of handlers against the commands it handles and return it unchanged: `defineHandlers<Ping>({ ... })`. */
 export function defineHandlers<C extends { type: string } = never>(handlers: HandlerMap<C>): HandlerMap<C>;
+/** Or let the annotated handlers say what they handle (`(state, command: Ping) => ...`): the map keeps its own type. */
+export function defineHandlers<const H extends HandlersFor<H>>(handlers: H & KeyTied<H>): H;
+
+/**
+ * Passes `C` through unless one of its command types is built in: a built-in command is checked against its own
+ * payload (the first overload) and can never reach the custom-command overloads with a payload they would not check.
+ */
+export type CustomOnly<C extends { type: string }> = [Extract<C["type"], CommandType>] extends [never] ? unknown : never;
 
 /** Apply one command. Unknown commands are rejected, never thrown. */
 export function update(state: State, command: Command, extensions?: LooseHandlers): UpdateResult;
 /** A custom command: the `extensions` must hold a handler for it, typed to its payload. */
-export function update<const C extends { type: string }>(state: State, command: C, extensions: HandlerMap<C>): UpdateResult;
+export function update<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): UpdateResult;
 /** A custom command with a loosely typed registry (`Record<string, CommandHandler>`). */
-export function update<E extends Extensions>(state: State, command: CustomCommand, extensions: string extends keyof E ? E : never): UpdateResult;
+export function update<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): UpdateResult;
 /** `update(...).state`. */
 export function reduce(state: State, command: Command, extensions?: LooseHandlers): State;
-export function reduce<const C extends { type: string }>(state: State, command: C, extensions: HandlerMap<C>): State;
-export function reduce<E extends Extensions>(state: State, command: CustomCommand, extensions: string extends keyof E ? E : never): State;
+export function reduce<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): State;
+export function reduce<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): State;
 /** Replay commands from a state (migrated first). */
 export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers): State;
-export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | C>, extensions: HandlerMap<C>): State;
-export function replay<E extends Extensions>(state: State, commands: ReadonlyArray<Command | CustomCommand>, extensions: string extends keyof E ? E : never): State;
+export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>): State;
+export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never): State;
 /** The 58 built-in command types, in the order the docs follow. */
 export const COMMANDS: readonly CommandType[];
 
@@ -557,8 +575,8 @@ export type WindowTarget = string | WindowRef;
 export type MovePatch = Partial<Point<number | "center">>;
 /** A requested size (native size limits apply). Omitted keys are preserved. */
 export type ResizePatch = Partial<Size>;
-/** A mixed position and size change, applied as one command. */
-export type EditPatch = MovePatch & ResizePatch;
+/** A mixed position and size change, applied as one command: any `Partial<Rect>` is a valid patch (and `x`/`y` may also be `"center"`), as in constrain#14. */
+export type EditPatch = Partial<Point<number | "center"> & Size>;
 
 /** The imperative facade: `wm.focus("editor")` ergonomics over the pure core. */
 export interface WindowManager<C extends { type: string } = never> {
@@ -663,8 +681,10 @@ export interface WindowManager<C extends { type: string } = never> {
  * (`(state: State, command: Ping) => ...`) and `dispatch`, `simulate`, `log` and the options accept `Ping`.
  * Maps composed with object spread are inferred as a whole; a later key overrides an earlier one.
  */
-export function createWindowManager<H extends HandlersFor<H>>(options: Omit<WindowManagerOptions<CommandsOf<H>>, "extensions"> & { extensions: H }): WindowManager<CommandsOf<H>>;
-/** Name the custom commands yourself: `createWindowManager<Ping | Pong>({ extensions })` narrows each handler with no annotation. */
-export function createWindowManager<C extends { type: string } = never>(options?: WindowManagerOptions<C>): WindowManager<C>;
+export function createWindowManager<H extends HandlersFor<H>>(options: Omit<WindowManagerOptions<CommandsOf<H>>, "extensions"> & { extensions: H & KeyTied<H> }): WindowManager<CommandsOf<H>>;
+/** Name the custom commands yourself: `createWindowManager<Ping | Pong>({ extensions })` narrows each handler with no annotation, and needs the handlers. */
+export function createWindowManager<C extends { type: string }>(options: WindowManagerOptions<C> & { extensions: HandlerMap<C> }): WindowManager<C>;
+/** No custom commands: every option is optional and `extensions` may still override built-ins. */
+export function createWindowManager(options?: WindowManagerOptions<never>): WindowManager<never>;
 
 export type { ManagerEvent };

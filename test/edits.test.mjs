@@ -206,3 +206,45 @@ describe("object-based move, resize and edit (#22)", () => {
     assert.deepEqual(viaMethod.events, [{ type: "window/resized", id: "a", placement: { x: 99, y: 20, width: 77, height: 200 } }]);
   });
 });
+
+describe("review fixes for object-based edits (#22)", () => {
+  test("an empty patch for an unknown window is rejected under its own command type", () => {
+    const wm = createWindowManager();
+    assert.equal(wm.resize("zzz", {}).events[0].command, "window/resize");
+    assert.equal(wm.move("zzz", {}).events[0].command, "window/move");
+    assert.equal(wm.edit("zzz", {}).events[0].command, "window/move");
+    assert.equal(wm.edit("zzz", { width: 5 }).events[0].command, "window/resize");
+    assert.equal(wm.resize("zzz", { width: 5 }).events[0].command, "window/resize");
+  });
+
+  test("only a plain object is a patch: a Date or Map (no own fields) is a TypeError, not an empty no-op", () => {
+    const wm = make();
+    for (const bad of [new Date(), new Map(), new Set(), new (class P {})(), () => {}, /x/]) {
+      assert.throws(() => wm.edit("a", bad), TypeError);
+      assert.throws(() => wm.move("a", bad), TypeError);
+      assert.throws(() => wm.resize("a", bad), TypeError);
+    }
+    assert.doesNotThrow(() => wm.move("a", Object.create(null)));
+    wm.move("a", Object.assign(Object.create(null), { x: 4 }));
+    assert.equal(placement(wm).x, 4);
+  });
+
+  test("an empty patch with a foreign reference is still reported, not swallowed", () => {
+    const wm = make();
+    const foreign = make().ref("a");
+    assert.equal(wm.edit(foreign, {}).events[0].reason, "foreign-reference");
+  });
+
+  test("a mixed edit emits exactly one event, window/resized, whose placement carries the new position too", () => {
+    const wm = make();
+    const out = wm.edit("a", { x: 99, y: 5, width: 77 });
+    assert.deepEqual(out.events, [{ type: "window/resized", id: "a", placement: { x: 99, y: 5, width: 77, height: 200 } }]);
+  });
+
+  test("excess keys in a non-literal patch are a runtime TypeError (the compiler cannot see them)", () => {
+    const wm = make();
+    const patch = { x: 1, colour: "red" };
+    assert.throws(() => wm.move("a", patch), /unknown field "colour"/);
+    assert.equal(placement(wm).x, 10);
+  });
+});

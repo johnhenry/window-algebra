@@ -47,8 +47,8 @@ A window's `placement` is what was **asked for**. It is stored regardless of mod
 | Function | Returns |
 | --- | --- |
 | `placementOf(state, id)` | The requested `Placement`, or `undefined` for an unknown id. (`wm.placement(id)` is the same for the manager's state.) |
-| `resolvePlacement(placement, stage?, { direction }?)` | A `ResolvedRect` for a placement: numbers, `"center"`, `"<n>px"` and `"<n>%"` (of the stage) resolve; `x` is mirrored against `stage.width` under `rtl`. |
-| `windowGeometry(state, id, { measured?, stage? })` | A `ResolvedRect` for a window: a measurement if given, else its floating placement, else the reason there is none. (`wm.rect(id, { stage }?)` passes the renderer's `measure()` as `measured`.) |
+| `resolvePlacement(placement, stage?, { direction }?)` | A `ResolvedRect` for a placement: numbers, `"center"`, `"<n>px"` and `"<n>%"` resolve (a percentage is of the window's *own* width/height, because the renderer places it with CSS `translate`, not of the stage); `x` is mirrored against `stage.width` under `rtl`. |
+| `windowGeometry(state, id, { measured?, stage?, stale? })` | A `ResolvedRect` for a window: a measurement if given, else its floating placement, else the reason there is none. (`wm.rect(id, { stage }?)` passes the renderer's `measure()` as `measured`, and `stale: true` while a render is still pending.) With `stale: true` the measurement is ignored and the result carries `stale: true`. |
 
 A `ResolvedRect` is a discriminated union, so TypeScript will not let you read a rectangle that is not there:
 
@@ -60,7 +60,7 @@ type ResolvedRect =
 
 `windowGeometry` answers in this order:
 
-1. **`measured`** (the renderer's `measure()`, in stage units): `source: "measured"`. Always preferred; it is the only exact answer for anything CSS laid out.
+1. **`measured`** (the renderer's `measure()`, in stage units): `source: "measured"`. Preferred over everything except `not-shown` (a window nothing is mounted for has no rectangle, whatever a leftover measurement says); it is the only exact answer for anything CSS laid out. Not used when `stale` (see above).
 2. A **floating** window's `placement` resolved against `stage`: `source: "placement"`.
 3. A **maximized or fullscreen** window: the stage rectangle (needs `stage`): `source: "stage"`.
 4. Otherwise `{ available: false, reason }`:
@@ -72,7 +72,7 @@ type ResolvedRect =
 | `tiled` | A tiled window's size is CSS's decision. | **Measure.** Pass `measured`, or use `wm.rect` with a renderer that has `measure()`. |
 | `css-positioned` | A centred dialog or sheet, an anchored popover/menu/tooltip, or a notification: CSS places it. | Measure. |
 | `css-placement` | The placement holds a CSS length the library cannot resolve (`calc()`, `vw`, `em`, ...) or a non-numeric size. | Measure. |
-| `no-stage` | The answer needs the stage size (centering, a percentage, `rtl`, maximize) and none was given. | Pass `stage: { width, height }`. |
+| `no-stage` | The answer needs the stage size (centering, `rtl`, maximize) and none was given. | Pass `stage: { width, height }`. |
 | `foreign-reference` | (`wm.rect` only) A reference from another manager. | |
 
 So measurement is **required** for tiled windows, CSS-positioned roles and CSS lengths, and **optional** (but still preferred) for a floating window with numeric placement. Nothing here reads the DOM: the pure state operations (`update`, `derive`, `compile`, `windowGeometry`) stay DOM-free, and the browser adapter is what produces `measured`.
@@ -89,6 +89,8 @@ The library uses two vocabularies, and mixing them is the usual source of off-by
 | `physicalEdge(logicalEdge, direction?)`, `logicalEdge(physicalEdge, direction?)` | The edge name in the other vocabulary (`physicalEdge("inline-start", "rtl")` is `"right"`). Inverses of each other. |
 | `physicalEdges(rect)` | `{ left, right, top, bottom }`: the coordinates of the four sides. |
 | `logicalEdges(rect, stage, direction?)` | `{ inlineStart, inlineEnd, blockStart, blockEnd }`: each an **inset** from the same-named edge of the stage. `inlineStart` equals the placement's `x`. |
+
+`logicalEdges`, `mirrorInline`, `toLogicalRect` and `toPhysicalRect` need the stage size under `rtl` (the mirror is against its width): called with no stage they throw a `TypeError` that says so, instead of failing on `undefined.width`. Under `ltr` the stage is not read.
 | `mirrorInline(rect, stage, direction?)` (`toLogicalRect`, `toPhysicalRect`) | The rect with `x` flipped between left-measured and inline-start-measured. The identity under `ltr`; its own inverse under `rtl`. |
 
 ```js
