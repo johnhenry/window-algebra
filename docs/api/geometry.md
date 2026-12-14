@@ -4,7 +4,7 @@
 
 Pure geometry: rects in, rects out. Nothing here knows about the DOM or dispatches commands. The browser adapter measures, calls these, and turns the answers into commands. Sources: `src/geometry/rect.mjs` (the `geometry` namespace), `src/geometry/positioner.mjs`, `src/interaction/drag.mjs`, `src/interaction/snap.mjs`.
 
-A rect is `{ x, y, width, height }`; a point is `{ x, y }`; a size is `{ width, height }`. The types are generic with numeric defaults, matching Constrain: `Point<T = number>`, `Size<T = number>`, `Rect<T = number>` (`Rect<T>` extends both), plus `Insets<T = number>` (`top`, `right`, `bottom`, `left`). A numeric `Rect` is always a **resolved** rectangle. A window's **requested** `Placement` is the broader `Point<Coordinate> & Size` (its `x`/`y` may be `"center"` or a CSS length), and the commands take the narrower `number | "center"`. Resize patches are `Partial<Size>` and geometry edits `Partial<Rect>`.
+A rect is `{ x, y, width, height }` with `width, height >= 0`, where `(x, y)` is the **minimum-coordinate corner in the rect's own space** (the top-left corner in window-algebra's Y-down spaces; a Y-up space such as an ecmanim scene would have it at the bottom-left); a point is `{ x, y }`; a size is `{ width, height }`. The types are generic with numeric defaults, matching Constrain: `Point<T = number>`, `Size<T = number>`, `Rect<T = number>` (`Rect<T>` extends both), plus `Insets<T = number>` (`top`, `right`, `bottom`, `left`). A numeric `Rect` is always a **resolved** rectangle. A window's **requested** `Placement` is the broader `Point<Coordinate> & Size` (its `x`/`y` may be `"center"` or a CSS length), and the commands take the narrower `number | "center"`. Resize patches are `Partial<Size>` and geometry edits `Partial<Rect>`.
 
 ## Contents
 
@@ -54,8 +54,8 @@ A `ResolvedRect` is a discriminated union, so TypeScript will not let you read a
 
 ```ts
 type ResolvedRect =
-  | { available: true; rect: Rect; source: "measured" | "placement" | "stage" }
-  | { available: false; reason: GeometryUnavailableReason };
+  | { ok: true; rect: Rect; source: "measured" | "placement" | "stage"; space?: CoordinateSpace }
+  | { ok: false; reason: GeometryUnavailableReason; detail?: string };
 ```
 
 `windowGeometry` answers in this order:
@@ -63,7 +63,7 @@ type ResolvedRect =
 1. **`measured`** (the renderer's `measure()`, in stage units): `source: "measured"`. Preferred over everything except `not-shown` (a window nothing is mounted for has no rectangle, whatever a leftover measurement says); it is the only exact answer for anything CSS laid out. Not used when `stale` (see above).
 2. A **floating** window's `placement` resolved against `stage`: `source: "placement"`.
 3. A **maximized or fullscreen** window: the stage rectangle (needs `stage`): `source: "stage"`.
-4. Otherwise `{ available: false, reason }`:
+4. Otherwise `{ ok: false, reason }`:
 
 | `reason` | Meaning | What to do |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ The `move`, `resize` and `edit` methods and the commands never flip `x`: they sp
 
 ## Coordinate spaces
 
+Every space is described by the structural label `CoordinateSpace = { name: string; units: string; origin: "top-left" | "center" | string; yAxis: "down" | "up" }`, the same shape ecmanim and Constrain export (none imports another). A resolved rectangle carries it as `space`; every rectangle here is in `STAGE_SPACE` (`{ name: "stage", units: "px", origin: "top-left", yAxis: "down" }`). No space name means something else in a sibling library: window-algebra has `stage`, `output`, `viewport` and `desktop` (`desktop` was `world` before 0.2.0), ecmanim `local`, `world`, `camera` and `frame`, Constrain `container`.
+
 `createCoordinateSpaces({ outputs, output? })` converts points and rectangles between the four spaces a rectangle can be expressed in. All are physical (left-origin), and the transforms are a translation plus a **uniform scale** (the limit of the renderer's `coordinates` hook).
 
 | Space | Origin and units |
@@ -112,16 +114,16 @@ The `move`, `resize` and `edit` methods and the commands never flip `x`: they sp
 | `stage` | The stage element's own CSS pixels, origin at its top-left. `placement` (after the `rtl` flip) and `measure()` are in stage units, also under a zoomed canvas (the `coordinates` option makes the adapters report stage units). |
 | `output` | One output's stage. Every output has its own stage, so this is the same axes and units as `stage`; the name exists for calls that say which output they mean. |
 | `viewport` | Client pixels (pointer events, `getBoundingClientRect`): `viewport = offset + scale * stage`. |
-| `world` | One plane shared by every output (and by an application's pannable canvas): `world = origin + stage`, where `origin` is that output's position in the arrangement. |
+| `desktop` | One plane shared by every output (and by an application's pannable canvas): `desktop = origin + stage`, where `origin` is that output's position in the arrangement. |
 
 ```js
 const spaces = createCoordinateSpaces({
   outputs: {
-    left:  { world: { x: 0, y: 0 } },
-    right: { world: { x: 1920, y: 0 }, viewport: { x: 10, y: 0, scale: 0.5 } },   // or a `coordinates` hook
+    left:  { desktop: { x: 0, y: 0 } },
+    right: { desktop: { x: 1920, y: 0 }, viewport: { x: 10, y: 0, scale: 0.5 } },   // or a `coordinates` hook
   },
 });
-spaces.convert({ x: 100, y: 10 }, "stage", "world", { output: "right" });         // { x: 2020, y: 10 }
+spaces.convert({ x: 100, y: 10 }, "stage", "desktop", { output: "right" });         // { x: 2020, y: 10 }
 spaces.convert({ x: 100, y: 10 }, "stage", "viewport", { output: "right" });      // { x: 60, y: 5 }
 spaces.convertRect(rect, "viewport", "stage", { output: "right" });               // sizes scale only across the viewport
 ```

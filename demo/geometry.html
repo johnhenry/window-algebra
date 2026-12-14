@@ -275,7 +275,7 @@
         // wm.rect(): the numeric rectangle the library can know without a DOM read, or why there is none.
         const resolvedNote = (id) => {
           const geo = wm.rect(id, { stage: { width: root.clientWidth, height: root.clientHeight } });
-          return h("div", { style: { opacity: 0.7 }, "data-resolved": id }, geo.available ? `wm.rect: ${geo.source}` : `wm.rect: unavailable (${geo.reason})`);
+          return h("div", { style: { opacity: 0.7 }, "data-resolved": id }, geo.ok ? `wm.rect: ${geo.source}` : `wm.rect: unavailable (${geo.reason})`);
         };
         for (const win of Object.values(state.windows)) {
           const a = actual[win.id];

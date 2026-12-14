@@ -67,8 +67,8 @@ export type GeometrySource = "measured" | "placement" | "stage";
  * measurement was ignored because it predates the current state (a render is still pending).
  */
 export type ResolvedRect =
-  | { available: true; rect: Rect; source: GeometrySource; stale?: true }
-  | { available: false; reason: GeometryUnavailableReason; rect?: undefined; source?: undefined; stale?: true };
+  | { ok: true; rect: Rect; source: GeometrySource; space?: CoordinateSpace; stale?: true }
+  | { ok: false; reason: GeometryUnavailableReason; detail?: string; rect?: undefined; source?: undefined; space?: undefined; stale?: true };
 /** The requested placement of a window (a CSS length or `"center"` allowed in `x`/`y`), or `undefined` for an unknown id. */
 export function placementOf(state: State, id: string): Placement | undefined;
 /** Resolve a requested placement to a physical, stage-space rectangle without reading the DOM. */
@@ -89,8 +89,21 @@ export function mirrorInline(rect: Rect, stage: Size, direction?: Direction): Re
 export function toLogicalRect(rect: Rect, stage: Size, direction?: Direction): Rect;
 export function toPhysicalRect(rect: Rect, stage: Size, direction?: Direction): Rect;
 
-export type CoordinateSpace = "stage" | "output" | "viewport" | "world";
-export const COORDINATE_SPACES: readonly CoordinateSpace[];
+export type CoordinateSpaceName = "stage" | "output" | "viewport" | "desktop";
+/**
+ * A structural label for a coordinate space, the same shape in window-algebra, Constrain and ecmanim (none imports
+ * another). A resolved rectangle carries one as `space`. The rect rule everywhere: `(x, y)` is the minimum-coordinate
+ * corner in the rect's own space (the top-left in window-algebra's Y-down spaces).
+ */
+export interface CoordinateSpace {
+  name: string;
+  units: string;
+  origin: "top-left" | "center" | (string & {});
+  yAxis: "down" | "up";
+}
+/** The label of the stage space every resolved rectangle is in: `{ name: "stage", units: "px", origin: "top-left", yAxis: "down" }`. */
+export const STAGE_SPACE: Readonly<CoordinateSpace>;
+export const COORDINATE_SPACES: readonly CoordinateSpaceName[];
 /** A translation and uniform scale: `viewport = offset + scale * stage`. */
 export interface ViewportTransform {
   x?: number;
@@ -98,14 +111,14 @@ export interface ViewportTransform {
   scale?: number;
 }
 export interface CoordinateSpacesOptions {
-  /** Per output: its origin in the shared world and its stage's transform into the viewport (or a `coordinates` hook). */
-  outputs?: Record<string, { world?: Point; viewport?: ViewportTransform | { toStage(clientX: number, clientY: number): Point; scale?(): number } }>;
+  /** Per output: its origin in the shared desktop and its stage's transform into the viewport (or a `coordinates` hook). */
+  outputs?: Record<string, { desktop?: Point; viewport?: ViewportTransform | { toStage(clientX: number, clientY: number): Point; scale?(): number } }>;
   /** The output used when a call names none. */
   output?: string;
 }
 export interface CoordinateSpaces {
-  convert(point: Point, from: CoordinateSpace, to: CoordinateSpace, options?: { output?: string }): Point;
-  convertRect(rect: Rect, from: CoordinateSpace, to: CoordinateSpace, options?: { output?: string }): Rect;
+  convert(point: Point, from: CoordinateSpaceName, to: CoordinateSpaceName, options?: { output?: string }): Point;
+  convertRect(rect: Rect, from: CoordinateSpaceName, to: CoordinateSpaceName, options?: { output?: string }): Rect;
 }
 export function createCoordinateSpaces(options?: CoordinateSpacesOptions): CoordinateSpaces;
 

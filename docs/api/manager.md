@@ -166,7 +166,7 @@ JSON.stringify(a);              // "\"a\""
 | Closed | The reference lives on: `exists` is `false` and commands are rejected `unknown-window`. |
 | Recreated under the same id | The same reference names the new window (identity is the id). A record retained from before is still the old one. |
 | Undo, redo, `load` | References follow the id: undoing a close makes `exists` `true` again; `load` of a saved state makes the references of its windows live. |
-| Another manager's reference | Refused as a `command/rejected` with reason `foreign-reference` (no state change, no log entry, `onRejected` is called). `wm.rect(foreign)` reports `{ available: false, reason: "foreign-reference" }`, `wm.placement(foreign)` is `undefined`, and `wm.ref(foreign)` throws `TypeError`. |
+| Another manager's reference | Refused as a `command/rejected` with reason `foreign-reference` (no state change, no log entry, `onRejected` is called). `wm.rect(foreign)` reports `{ ok: false, reason: "foreign-reference" }`, `wm.placement(foreign)` is `undefined`, and `wm.ref(foreign)` throws `TypeError`. |
 
 **How this differs from the other kinds of reference.** A window reference identifies *which window*; it carries no position or size. A numeric `Rect` is a resolved rectangle ([Geometry](./geometry.md#requested-placement-and-resolved-rectangle)), and a Constrain expression reference (a symbolic `Rect<Expression>`, such as "the right edge of window `a`") is a *relationship* between geometry, resolved by Constrain, and is not interchangeable with a window reference. If a Constrain expression needs a window, give it `ref.id`. The manager keeps its references in a weak cache: while you hold a reference, `wm.ref(id)` returns that same object (including across close and re-creation); a reference nobody holds is collected, so ids that were only referenced transiently do not accumulate. `wm.refs` is one frozen array per state (`wm.refs === wm.refs` until the state changes).
 
@@ -185,8 +185,8 @@ wm.focus({ id: "a" });                         // error: not a reference
 `wm.placement(id)` is the window's **requested** placement (its `x`/`y` may be `"center"` or a CSS length). `wm.rect(id, { stage }?)` is the **resolved** numeric rectangle in stage space, or an explicit statement that there is none:
 
 ```js
-wm.rect("a");   // { available: true, rect: { x, y, width, height }, source: "measured" | "placement" | "stage" }
-wm.rect("t");   // { available: false, reason: "tiled" }
+wm.rect("a");   // { ok: true, rect: { x, y, width, height }, source: "measured" | "placement" | "stage", space: STAGE_SPACE }
+wm.rect("t");   // { ok: false, reason: "tiled" }
 ```
 
 It uses the renderer's `measure()` first (`{ output }` reads that output's renderer instead of the focused one's), then the placement of a floating window, and reads no DOM itself. A window that is not shown is `not-shown` even if a measurement exists. While a render is still waiting in the `schedule` (a deferred scheduler), the measurement describes the previous state, so it is **stale**: `wm.rect` ignores it, answers from the placement (or the unavailable reason) and adds `stale: true` to the result. Once the commit runs, the fresh measurement is used again. See [Geometry › Requested placement and resolved rectangle](./geometry.md#requested-placement-and-resolved-rectangle) for the reasons and when a measurement is required.

@@ -508,7 +508,7 @@ export const createWindowManager = ({
     /** A window's numeric rectangle in stage space (`measure()` first, then its placement), or why there is none. */
     rect(target, { stage, output } = {}) {
       const t = resolveTarget(target);
-      if (t.foreign) return { available: false, reason: "foreign-reference" };
+      if (t.foreign) return { ok: false, reason: "foreign-reference" };
       // With several outputs, name the one whose renderer measured the window (default: the focused output's).
       // A render still waiting in the scheduler means the measurement predates the current state: say so.
       return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });

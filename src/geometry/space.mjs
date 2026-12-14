@@ -16,8 +16,14 @@ export const GEOMETRY_UNAVAILABLE_REASONS = Object.freeze([
   "foreign-reference",
 ]);
 
-const unavailable = (reason) => ({ available: false, reason });
-const available = (rect, source) => ({ available: true, rect, source });
+/**
+ * The label of the space every rectangle here is in: the stage element's own CSS pixels, origin at its
+ * top-left, Y growing downwards. Structurally the same `CoordinateSpace` ecmanim and Constrain export.
+ */
+export const STAGE_SPACE = Object.freeze({ name: "stage", units: "px", origin: "top-left", yAxis: "down" });
+
+const unavailable = (reason) => ({ ok: false, reason });
+const available = (rect, source) => ({ ok: true, rect, source, space: STAGE_SPACE });
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const rtl = (direction) => direction === "rtl";
 
@@ -44,7 +50,7 @@ const coordinate = (value, length, extent) => {
 /**
  * Resolve a requested placement to a numeric rectangle in the stage's own space (physical axes, origin at the
  * stage's top-left), without reading the DOM. `x` is measured from the inline-start edge, so under `rtl` it is
- * mirrored against the stage width. Returns `{ available: true, rect }`, or `{ available: false, reason }` with
+ * mirrored against the stage width. Returns `{ ok: true, rect, source, space }`, or `{ ok: false, reason }` with
  * `"css-placement"` (a length only CSS can resolve) or `"no-stage"` (centering or `rtl` needs the
  * stage size and none was given). Never throws.
  *
@@ -69,7 +75,7 @@ export const resolvePlacement = (placement, stage, { direction = "ltr" } = {}) =
  * 1. a `measured` rect (the renderer's `measure()`), exact and preferred over everything but `not-shown`: `source: "measured"`;
  * 2. a floating window's requested placement, resolved against `stage`: `source: "placement"`;
  * 3. a maximized or fullscreen window's stage rectangle (needs `stage`): `source: "stage"`;
- * 4. otherwise `{ available: false, reason }`: `"unknown-window"`, `"not-shown"` (minimized, popped out, on
+ * 4. otherwise `{ ok: false, reason }`: `"unknown-window"`, `"not-shown"` (minimized, popped out, on
  *    another workspace or hidden in the scratchpad: nothing is mounted), `"tiled"` (CSS decides, only a
  *    measurement knows), `"css-positioned"` (centred dialogs, anchored popovers and notifications are placed by
  *    CSS), `"css-placement"` (a CSS length in `placement`) or `"no-stage"` (the stage size is required). The manager adds
@@ -157,7 +163,7 @@ export const toPhysicalRect = mirrorInline;
 
 // ------------------------------------------------------------------ coordinate spaces
 
-export const COORDINATE_SPACES = Object.freeze(["stage", "output", "viewport", "world"]);
+export const COORDINATE_SPACES = Object.freeze(["stage", "output", "viewport", "desktop"]);
 
 const isHook = (value) => value && typeof value.toStage === "function";
 
@@ -184,11 +190,11 @@ const viewportOf = (viewport) => {
  * - **output**: the space of one output's stage. Every output has its own stage, so this is the same axes and units
  *   as `stage`; the name exists for calls that say which output they mean.
  * - **viewport**: client pixels (`getBoundingClientRect`, pointer events): `viewport = offset + scale * stage`.
- * - **world**: one plane shared by every output (and by an application's pannable canvas): `world = origin +
+ * - **desktop**: one plane shared by every output (and by an application's pannable canvas): `desktop = origin +
  *   stage`, where `origin` is the output's position in the arrangement.
  *
- * @param {{ outputs?: Record<string, { world?: {x:number,y:number}, viewport?: object }>, output?: string }} [options]
- *   per-output `world` origin and `viewport` transform (`{ x, y, scale }` or a `coordinates` hook); `output` is
+ * @param {{ outputs?: Record<string, { desktop?: {x:number,y:number}, viewport?: object }>, output?: string }} [options]
+ *   per-output `desktop` origin and `viewport` transform (`{ x, y, scale }` or a `coordinates` hook); `output` is
  *   the default output for calls that omit one
  */
 export const createCoordinateSpaces = ({ outputs = {}, output: defaultOutput } = {}) => {
@@ -196,12 +202,12 @@ export const createCoordinateSpaces = ({ outputs = {}, output: defaultOutput } =
   const resolveOutput = (id) => {
     const key = id ?? defaultOutput ?? (ids.length === 1 ? ids[0] : undefined);
     if (key === undefined) {
-      if (ids.length === 0) return { world: { x: 0, y: 0 }, viewport: viewportOf(null) };
+      if (ids.length === 0) return { desktop: { x: 0, y: 0 }, viewport: viewportOf(null) };
       throw new TypeError("Which output? Pass { output } (several are configured and none is the default).");
     }
     const config = outputs[key];
     if (config === undefined && ids.length > 0) throw new TypeError(`Unknown output "${key}".`);
-    return { world: { x: config?.world?.x ?? 0, y: config?.world?.y ?? 0 }, viewport: viewportOf(config?.viewport) };
+    return { desktop: { x: config?.desktop?.x ?? 0, y: config?.desktop?.y ?? 0 }, viewport: viewportOf(config?.viewport) };
   };
   const check = (space) => {
     if (!COORDINATE_SPACES.includes(space)) throw new TypeError(`Unknown coordinate space "${space}".`);
@@ -214,10 +220,10 @@ export const createCoordinateSpaces = ({ outputs = {}, output: defaultOutput } =
     let stage;
     if (from === "stage" || from === "output") stage = { x: point.x, y: point.y };
     else if (from === "viewport") stage = { x: (point.x - o.viewport.x) / o.viewport.scale, y: (point.y - o.viewport.y) / o.viewport.scale };
-    else stage = { x: point.x - o.world.x, y: point.y - o.world.y };
+    else stage = { x: point.x - o.desktop.x, y: point.y - o.desktop.y };
     if (to === "stage" || to === "output") return stage;
     if (to === "viewport") return { x: o.viewport.x + stage.x * o.viewport.scale, y: o.viewport.y + stage.y * o.viewport.scale };
-    return { x: o.world.x + stage.x, y: o.world.y + stage.y };
+    return { x: o.desktop.x + stage.x, y: o.desktop.y + stage.y };
   };
   /** A rectangle between spaces. Position converts as a point; size scales only across the viewport. */
   const convertRect = (rect, from, to, options = {}) => {

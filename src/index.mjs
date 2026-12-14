@@ -62,6 +62,7 @@ export {
   toPhysicalRect,
   createCoordinateSpaces,
   COORDINATE_SPACES,
+  STAGE_SPACE,
   GEOMETRY_UNAVAILABLE_REASONS,
 } from "./geometry/space.mjs";
 export { positionPopup, SIDES as POPUP_SIDES } from "./geometry/positioner.mjs";

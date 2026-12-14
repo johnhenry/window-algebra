@@ -16,6 +16,7 @@ import {
   createCoordinateSpaces,
   GEOMETRY_UNAVAILABLE_REASONS,
   COORDINATE_SPACES,
+  STAGE_SPACE,
 } from "../src/index.mjs";
 
 const STAGE = { width: 1000, height: 600 };
@@ -35,15 +36,16 @@ describe("placement versus resolved rectangle (#21)", () => {
 
   test("numeric placements resolve with no stage under ltr", () => {
     assert.deepEqual(resolvePlacement({ x: 40, y: 50, width: 300, height: 200 }), {
-      available: true,
+      ok: true,
       rect: { x: 40, y: 50, width: 300, height: 200 },
       source: "placement",
+      space: STAGE_SPACE,
     });
   });
 
   test("centering resolves against the stage (no stage: no-stage); percentages are of the window's own size", () => {
     const p = { x: "center", y: 25, width: 300, height: 200 };
-    assert.deepEqual(resolvePlacement(p, undefined), { available: false, reason: "no-stage" });
+    assert.deepEqual(resolvePlacement(p, undefined), { ok: false, reason: "no-stage" });
     assert.deepEqual(resolvePlacement(p, STAGE).rect, { x: 350, y: 25, width: 300, height: 200 });
     // CSS `translate: 50% 10%` moves by half the element's own width and a tenth of its own height.
     const pct = { x: "50%", y: "10%", width: 200, height: 100 };
@@ -54,26 +56,26 @@ describe("placement versus resolved rectangle (#21)", () => {
 
   test("a CSS length only the browser can resolve is reported as css-placement, never guessed", () => {
     for (const x of ["calc(100% - 20px)", "10vw", "2em", "auto", "50 %"]) {
-      assert.deepEqual(resolvePlacement({ x, y: 0, width: 10, height: 10 }, STAGE), { available: false, reason: "css-placement" }, x);
+      assert.deepEqual(resolvePlacement({ x, y: 0, width: 10, height: 10 }, STAGE), { ok: false, reason: "css-placement" }, x);
     }
-    assert.deepEqual(resolvePlacement({ x: 0, y: 0, width: Number.NaN, height: 10 }, STAGE), { available: false, reason: "css-placement" });
+    assert.deepEqual(resolvePlacement({ x: 0, y: 0, width: Number.NaN, height: 10 }, STAGE), { ok: false, reason: "css-placement" });
   });
 
   test("x is measured from the inline-start edge: rtl mirrors it against the stage width", () => {
     const placement = { x: 40, y: 50, width: 300, height: 200 };
     assert.deepEqual(resolvePlacement(placement, STAGE, { direction: "rtl" }).rect, { x: 1000 - 40 - 300, y: 50, width: 300, height: 200 });
-    assert.deepEqual(resolvePlacement(placement, undefined, { direction: "rtl" }), { available: false, reason: "no-stage" });
+    assert.deepEqual(resolvePlacement(placement, undefined, { direction: "rtl" }), { ok: false, reason: "no-stage" });
     assert.deepEqual(resolvePlacement({ ...placement, x: "center" }, STAGE, { direction: "rtl" }).rect.x, 350);
   });
 
   test("windowGeometry prefers a measurement, then the placement; tiled windows need a measurement", () => {
     const state = make();
     const measured = { t: { x: 0, y: 0, width: 500, height: 600 }, f: { x: 41, y: 52, width: 299, height: 199 } };
-    assert.deepEqual(windowGeometry(state, "f", { measured, stage: STAGE }), { available: true, rect: measured.f, source: "measured" });
+    assert.deepEqual(windowGeometry(state, "f", { measured, stage: STAGE }), { ok: true, rect: measured.f, source: "measured", space: STAGE_SPACE });
     assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }).rect, { x: 40, y: 50, width: 300, height: 200 });
     assert.equal(windowGeometry(state, "f").source, "placement");
-    assert.deepEqual(windowGeometry(state, "t", { stage: STAGE }), { available: false, reason: "tiled" });
-    assert.deepEqual(windowGeometry(state, "t", { measured }), { available: true, rect: measured.t, source: "measured" });
+    assert.deepEqual(windowGeometry(state, "t", { stage: STAGE }), { ok: false, reason: "tiled" });
+    assert.deepEqual(windowGeometry(state, "t", { measured }), { ok: true, rect: measured.t, source: "measured", space: STAGE_SPACE });
   });
 
   test("unavailable geometry is explicit: unknown, not shown, css-positioned, no-stage", () => {
@@ -87,19 +89,19 @@ describe("placement versus resolved rectangle (#21)", () => {
       { type: "window/create", id: "elsewhere", mode: "floating", workspace: "two", focus: false },
       { type: "window/create", id: "cssy", mode: "floating", placement: { x: "calc(1px + 2px)" } },
     ]);
-    assert.deepEqual(windowGeometry(state, "nope"), { available: false, reason: "unknown-window" });
-    assert.deepEqual(windowGeometry(state, "min", { stage: STAGE }), { available: false, reason: "not-shown" });
-    assert.deepEqual(windowGeometry(state, "elsewhere", { stage: STAGE }), { available: false, reason: "not-shown" });
-    assert.deepEqual(windowGeometry(state, "dlg", { stage: STAGE }), { available: false, reason: "css-positioned" });
-    assert.deepEqual(windowGeometry(state, "max"), { available: false, reason: "no-stage" });
-    assert.deepEqual(windowGeometry(state, "max", { stage: STAGE }), { available: true, rect: { x: 0, y: 0, width: 1000, height: 600 }, source: "stage" });
-    assert.deepEqual(windowGeometry(state, "cssy", { stage: STAGE }), { available: false, reason: "css-placement" });
+    assert.deepEqual(windowGeometry(state, "nope"), { ok: false, reason: "unknown-window" });
+    assert.deepEqual(windowGeometry(state, "min", { stage: STAGE }), { ok: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(state, "elsewhere", { stage: STAGE }), { ok: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(state, "dlg", { stage: STAGE }), { ok: false, reason: "css-positioned" });
+    assert.deepEqual(windowGeometry(state, "max"), { ok: false, reason: "no-stage" });
+    assert.deepEqual(windowGeometry(state, "max", { stage: STAGE }), { ok: true, rect: { x: 0, y: 0, width: 1000, height: 600 }, source: "stage", space: STAGE_SPACE });
+    assert.deepEqual(windowGeometry(state, "cssy", { stage: STAGE }), { ok: false, reason: "css-placement" });
     for (const reason of ["unknown-window", "not-shown", "css-positioned", "no-stage", "css-placement", "tiled"]) assert.ok(GEOMETRY_UNAVAILABLE_REASONS.includes(reason));
   });
 
   test("a window hidden in the scratchpad is not shown", () => {
     const state = make([{ type: "window/to-scratchpad", id: "f" }]);
-    assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }), { available: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }), { ok: false, reason: "not-shown" });
   });
 
   test("the rtl direction in the state is honoured by windowGeometry", () => {
@@ -121,8 +123,8 @@ describe("placement versus resolved rectangle (#21)", () => {
     const wm = createWindowManager({ state: make(), renderer: { commit() {}, measure } });
     assert.deepEqual(wm.placement("f"), { x: 40, y: 50, width: 300, height: 200 });
     assert.deepEqual(wm.placement(wm.ref("f")), wm.placement("f"));
-    assert.deepEqual(wm.rect("f"), { available: true, rect: { x: 1, y: 2, width: 3, height: 4 }, source: "measured" });
-    assert.deepEqual(wm.rect("t", { stage: STAGE }), { available: false, reason: "tiled" });
+    assert.deepEqual(wm.rect("f"), { ok: true, rect: { x: 1, y: 2, width: 3, height: 4 }, source: "measured", space: STAGE_SPACE });
+    assert.deepEqual(wm.rect("t", { stage: STAGE }), { ok: false, reason: "tiled" });
     const headless = createWindowManager({ state: make() });
     assert.deepEqual(headless.rect("f").source, "placement");
     // Several outputs: each renderer measures its own stage; `output` picks which measurement to read.
@@ -134,7 +136,7 @@ describe("placement versus resolved rectangle (#21)", () => {
     assert.equal(two.rect("f", { output: "primary" }).rect.x, 5);
     assert.equal(two.rect("f", { output: "nowhere" }).source, "placement");
     assert.equal(headless.placement("nope"), undefined);
-    assert.deepEqual(headless.rect("nope"), { available: false, reason: "unknown-window" });
+    assert.deepEqual(headless.rect("nope"), { ok: false, reason: "unknown-window" });
   });
 });
 
@@ -169,11 +171,11 @@ describe("physical and logical edges (#21)", () => {
   });
 });
 
-describe("coordinate spaces: stage, output, viewport, world (#21)", () => {
+describe("coordinate spaces: stage, output, viewport, desktop (#21)", () => {
   test("an untransformed stage at the viewport origin is the identity", () => {
     const spaces = createCoordinateSpaces();
     assert.deepEqual(spaces.convert({ x: 5, y: 6 }, "viewport", "stage"), { x: 5, y: 6 });
-    assert.deepEqual(spaces.convert({ x: 5, y: 6 }, "stage", "world"), { x: 5, y: 6 });
+    assert.deepEqual(spaces.convert({ x: 5, y: 6 }, "stage", "desktop"), { x: 5, y: 6 });
   });
 
   test("a translated, zoomed stage: viewport = offset + scale * stage; sizes scale only across the viewport", () => {
@@ -182,7 +184,7 @@ describe("coordinate spaces: stage, output, viewport, world (#21)", () => {
     assert.deepEqual(spaces.convert({ x: 120, y: 90 }, "viewport", "stage"), { x: 10, y: 20 });
     assert.deepEqual(spaces.convertRect({ x: 10, y: 20, width: 30, height: 40 }, "stage", "viewport"), { x: 120, y: 90, width: 60, height: 80 });
     assert.deepEqual(spaces.convertRect({ x: 120, y: 90, width: 60, height: 80 }, "viewport", "output"), { x: 10, y: 20, width: 30, height: 40 });
-    assert.deepEqual(spaces.convertRect({ x: 1, y: 2, width: 3, height: 4 }, "stage", "world"), { x: 1, y: 2, width: 3, height: 4 });
+    assert.deepEqual(spaces.convertRect({ x: 1, y: 2, width: 3, height: 4 }, "stage", "desktop"), { x: 1, y: 2, width: 3, height: 4 });
   });
 
   test("a coordinates hook (the renderer's toStage) describes the same transform", () => {
@@ -194,23 +196,23 @@ describe("coordinate spaces: stage, output, viewport, world (#21)", () => {
     assert.deepEqual(noScale.convert({ x: 7, y: 9 }, "stage", "viewport"), direct.convert({ x: 7, y: 9 }, "stage", "viewport"));
   });
 
-  test("several outputs: each has its own world origin and viewport; the output must be named when ambiguous", () => {
+  test("several outputs: each has its own desktop origin and viewport; the output must be named when ambiguous", () => {
     const spaces = createCoordinateSpaces({
-      outputs: { left: { world: { x: 0, y: 0 } }, right: { world: { x: 1920, y: 0 }, viewport: { x: 10, y: 0, scale: 0.5 } } },
+      outputs: { left: { desktop: { x: 0, y: 0 } }, right: { desktop: { x: 1920, y: 0 }, viewport: { x: 10, y: 0, scale: 0.5 } } },
     });
-    assert.deepEqual(spaces.convert({ x: 100, y: 10 }, "stage", "world", { output: "right" }), { x: 2020, y: 10 });
-    assert.deepEqual(spaces.convert({ x: 2020, y: 10 }, "world", "output", { output: "right" }), { x: 100, y: 10 });
+    assert.deepEqual(spaces.convert({ x: 100, y: 10 }, "stage", "desktop", { output: "right" }), { x: 2020, y: 10 });
+    assert.deepEqual(spaces.convert({ x: 2020, y: 10 }, "desktop", "output", { output: "right" }), { x: 100, y: 10 });
     assert.deepEqual(spaces.convert({ x: 100, y: 10 }, "stage", "viewport", { output: "right" }), { x: 60, y: 5 });
-    assert.throws(() => spaces.convert({ x: 0, y: 0 }, "stage", "world"), TypeError);
-    assert.throws(() => spaces.convert({ x: 0, y: 0 }, "stage", "world", { output: "nope" }), TypeError);
-    const withDefault = createCoordinateSpaces({ outputs: { a: { world: { x: 5, y: 5 } }, b: {} }, output: "a" });
-    assert.deepEqual(withDefault.convert({ x: 0, y: 0 }, "stage", "world"), { x: 5, y: 5 });
+    assert.throws(() => spaces.convert({ x: 0, y: 0 }, "stage", "desktop"), TypeError);
+    assert.throws(() => spaces.convert({ x: 0, y: 0 }, "stage", "desktop", { output: "nope" }), TypeError);
+    const withDefault = createCoordinateSpaces({ outputs: { a: { desktop: { x: 5, y: 5 } }, b: {} }, output: "a" });
+    assert.deepEqual(withDefault.convert({ x: 0, y: 0 }, "stage", "desktop"), { x: 5, y: 5 });
   });
 
   test("bad inputs throw TypeError", () => {
     assert.throws(() => createCoordinateSpaces().convert({ x: 0, y: 0 }, "screen", "stage"), TypeError);
     assert.throws(() => createCoordinateSpaces({ outputs: { a: { viewport: { scale: 0 } } } }).convert({ x: 0, y: 0 }, "stage", "viewport"), TypeError);
-    assert.deepEqual([...COORDINATE_SPACES], ["stage", "output", "viewport", "world"]);
+    assert.deepEqual([...COORDINATE_SPACES], ["stage", "output", "viewport", "desktop"]);
   });
 
   test("a rtl stage in a transformed viewport: placement -> physical stage rect -> viewport rect", () => {
@@ -235,14 +237,14 @@ describe("review fixes for resolved geometry (#21)", () => {
     assert.equal(stale.rect.x, 200, "the new placement, not the old measured rect");
     assert.equal(stale.stale, true);
     queue.splice(0).forEach((task) => task());
-    assert.deepEqual(wm.rect("f"), { available: true, rect: measured.f, source: "measured" });
+    assert.deepEqual(wm.rect("f"), { ok: true, rect: measured.f, source: "measured", space: STAGE_SPACE });
   });
 
   test("wm.rect: not-shown beats a measurement, stale or not", () => {
     const wm = createWindowManager({ state: make([{ type: "window/minimize", id: "f" }]), renderer: { commit() {}, measure: () => measured } });
-    assert.deepEqual(wm.rect("f"), { available: false, reason: "not-shown" });
+    assert.deepEqual(wm.rect("f"), { ok: false, reason: "not-shown" });
     const windowed = windowGeometry(make([{ type: "window/minimize", id: "f" }]), "f", { measured, stage: STAGE });
-    assert.deepEqual(windowed, { available: false, reason: "not-shown" });
+    assert.deepEqual(windowed, { ok: false, reason: "not-shown" });
   });
 
   test("windowGeometry({ stale: true }) ignores the measurement and flags the answer; tiled stays unavailable", () => {
@@ -250,7 +252,7 @@ describe("review fixes for resolved geometry (#21)", () => {
     const out = windowGeometry(state, "f", { measured, stage: STAGE, stale: true });
     assert.equal(out.source, "placement");
     assert.equal(out.stale, true);
-    assert.deepEqual(windowGeometry(state, "t", { measured: { t: { x: 0, y: 0, width: 1, height: 1 } }, stale: true }), { available: false, reason: "tiled", stale: true });
+    assert.deepEqual(windowGeometry(state, "t", { measured: { t: { x: 0, y: 0, width: 1, height: 1 } }, stale: true }), { ok: false, reason: "tiled", stale: true });
     assert.equal("stale" in windowGeometry(state, "f", { measured, stage: STAGE }), false);
   });
 
@@ -262,11 +264,11 @@ describe("review fixes for resolved geometry (#21)", () => {
       { type: "window/create", id: "to", role: "tooltip", anchor: { to: "f" }, placement: place },
     ]);
     assert.equal(windowGeometry(state, "bare", { stage: STAGE }).source, "placement");
-    assert.deepEqual(windowGeometry(state, "child", { stage: STAGE }), { available: false, reason: "css-positioned" });
-    assert.deepEqual(windowGeometry(state, "to", { stage: STAGE }), { available: false, reason: "css-positioned" });
+    assert.deepEqual(windowGeometry(state, "child", { stage: STAGE }), { ok: false, reason: "css-positioned" });
+    assert.deepEqual(windowGeometry(state, "to", { stage: STAGE }), { ok: false, reason: "css-positioned" });
     // Once the parent is minimized the child is not shown at all (not a floating fallback).
     const hidden = replay(state, [{ type: "window/minimize", id: "f" }]);
-    assert.deepEqual(windowGeometry(hidden, "child", { stage: STAGE }), { available: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(hidden, "child", { stage: STAGE }), { ok: false, reason: "not-shown" });
   });
 
   test("logicalEdges and mirrorInline under rtl need the stage: a clear TypeError, not a property-of-undefined crash", () => {
@@ -275,5 +277,30 @@ describe("review fixes for resolved geometry (#21)", () => {
     assert.throws(() => toLogicalRect(rect, undefined, "rtl"), { name: "TypeError", message: /stage/ });
     assert.deepEqual(toLogicalRect(rect, undefined, "ltr"), rect, "ltr never needs one");
     assert.equal(logicalEdges(rect, STAGE, "ltr").inlineStart, 1);
+  });
+});
+
+describe("the shared geometry contract (#21)", () => {
+  test("results are { ok, rect, source, space } or { ok, reason }: no `available` flag", () => {
+    const state = make();
+    const good = windowGeometry(state, "f", { stage: STAGE });
+    assert.equal(good.ok, true);
+    assert.equal("available" in good, false);
+    assert.deepEqual(good.space, { name: "stage", units: "px", origin: "top-left", yAxis: "down" });
+    const bad = windowGeometry(state, "t");
+    assert.deepEqual(bad, { ok: false, reason: "tiled" });
+    assert.equal(windowGeometry(state, "f", { measured: { f: { x: 1, y: 2, width: 3, height: 4 } } }).space, STAGE_SPACE);
+  });
+
+  test("STAGE_SPACE is a frozen CoordinateSpace: Y-down, top-left origin, CSS pixels", () => {
+    assert.ok(Object.isFrozen(STAGE_SPACE));
+    assert.deepEqual(Object.keys(STAGE_SPACE).sort(), ["name", "origin", "units", "yAxis"]);
+  });
+
+  test("the shared plane of several outputs is called desktop; `world` is no longer a space", () => {
+    assert.deepEqual([...COORDINATE_SPACES], ["stage", "output", "viewport", "desktop"]);
+    const spaces = createCoordinateSpaces({ outputs: { a: { desktop: { x: 10, y: 0 } } } });
+    assert.deepEqual(spaces.convert({ x: 1, y: 1 }, "stage", "desktop"), { x: 11, y: 1 });
+    assert.throws(() => spaces.convert({ x: 1, y: 1 }, "stage", "world"), TypeError);
   });
 });

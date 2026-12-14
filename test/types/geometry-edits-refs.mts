@@ -11,6 +11,8 @@ import {
   windowGeometry,
   logicalEdges,
   type Coordinate,
+  type CoordinateSpace,
+  type CoordinateSpaceName,
   type EditPatch,
   type GeometryUnavailableReason,
   type MovePatch,
@@ -63,8 +65,8 @@ const state: State = createState();
 const requestedPlacement: Placement | undefined = placementOf(state, "a");
 void requestedPlacement;
 const resolved: ResolvedRect = resolvePlacement({ x: 0, y: 0, width: 1, height: 1 }, { width: 100, height: 100 }, { direction: "rtl" });
-// The two cases are a discriminated union: a rect exists only when `available` is true.
-if (resolved.available) {
+// The two cases are a discriminated union: a rect exists only when `ok` is true.
+if (resolved.ok) {
   const rect: Rect = resolved.rect;
   const source: "measured" | "placement" | "stage" = resolved.source;
   void [rect, source];
@@ -75,7 +77,7 @@ if (resolved.available) {
   const none: Rect = resolved.rect;
   void none;
 }
-// @ts-expect-error `rect` is not readable before narrowing on `available`
+// @ts-expect-error `rect` is not readable before narrowing on `ok`
 const unchecked: Rect = windowGeometry(state, "a").rect;
 void unchecked;
 // @ts-expect-error not a reason
@@ -85,10 +87,10 @@ logicalEdges({ x: 0, y: 0, width: 1, height: 1 }, { width: 10, height: 10 }, "rt
 // @ts-expect-error a direction is "ltr" or "rtl"
 logicalEdges({ x: 0, y: 0, width: 1, height: 1 }, { width: 10, height: 10 }, "auto");
 
-const spaces = createCoordinateSpaces({ outputs: { primary: { viewport: { x: 1, y: 2, scale: 2 }, world: { x: 0, y: 0 } } } });
+const spaces = createCoordinateSpaces({ outputs: { primary: { viewport: { x: 1, y: 2, scale: 2 }, desktop: { x: 0, y: 0 } } } });
 const inViewport: Point = spaces.convert({ x: 1, y: 1 }, "stage", "viewport");
-const rectInWorld: Rect = spaces.convertRect({ x: 1, y: 1, width: 1, height: 1 }, "stage", "world", { output: "primary" });
-void [inViewport, rectInWorld];
+const rectInDesktop: Rect = spaces.convertRect({ x: 1, y: 1, width: 1, height: 1 }, "stage", "desktop", { output: "primary" });
+void [inViewport, rectInDesktop];
 // @ts-expect-error not a coordinate space
 spaces.convert({ x: 1, y: 1 }, "screen", "stage");
 
@@ -174,3 +176,26 @@ const asEdit: EditPatch = anyPartialRect;
 void asEdit;
 // @ts-expect-error a size is never "center"
 editable.edit("a", { width: "center" });
+
+// ---------------------------------------------------------------- the shared geometry contract
+
+const label: CoordinateSpace = { name: "stage", units: "px", origin: "top-left", yAxis: "down" };
+const custom: CoordinateSpace = { name: "scene", units: "m", origin: "bottom-left", yAxis: "up" };
+void label;
+void custom;
+// @ts-expect-error yAxis is "down" or "up"
+const badAxis: CoordinateSpace = { name: "s", units: "px", origin: "center", yAxis: "sideways" };
+void badAxis;
+const named: CoordinateSpaceName = "desktop";
+void named;
+// @ts-expect-error `world` was renamed `desktop`
+const oldName: CoordinateSpaceName = "world";
+void oldName;
+const shared = resolvePlacement({ x: 1, y: 2, width: 3, height: 4 });
+if (shared.ok) {
+  const where: CoordinateSpace | undefined = shared.space;
+  void where;
+} else {
+  // @ts-expect-error `available` was renamed `ok`
+  shared.available;
+}
