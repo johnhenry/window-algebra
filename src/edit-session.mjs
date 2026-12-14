@@ -163,10 +163,11 @@ export const createEditSessions = (host) => {
       return out;
     };
 
-    const putBack = () => {
+    /** The put-back: phase `cancel` when the owner cancels, `restore` when it is for another reason (a commit that was refused). */
+    const putBack = (phase = "cancel") => {
       const restore = restoreOf(track, host.getState());
       const fields = kind === "move" ? pickDefined(origin, ["x", "y"]) : pickDefined(origin, FIELDS);
-      const out = host.dispatch({ type: typeOf(), id: target, ...fields, gesture: token, intent: intent("cancel"), ...(restore ? { restore } : {}) });
+      const out = host.dispatch({ type: typeOf(), id: target, ...fields, gesture: token, intent: intent(phase), ...(restore ? { restore } : {}) });
       return out;
     };
 
@@ -239,7 +240,7 @@ export const createEditSessions = (host) => {
         const out = send("commit", fields);
         if (!out.ok) {
           // The adapter's rule: a refused commit is a cancel, so the window does not stay where a requirement refuses it.
-          const back = putBack();
+          const back = putBack("restore");
           host.forget(token, before);
           finish("cancelled");
           return { ...out, cancelled: true, restored: back.ok };

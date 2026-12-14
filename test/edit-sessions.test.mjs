@@ -317,14 +317,17 @@ describe("snap bypass, policies and requirements", () => {
   });
 
   test("a commit that a policy refuses puts everything back and says so", () => {
+    const phases = [];
     const wm = setup({
       policies: [{ name: "late", kind: "requirement", check: (r, ctx) => ({ ok: ctx.intent.phase !== "commit", reason: "not-on-release" }) }],
     });
+    wm.subscribe((_s, _e, command) => phases.push(command.intent?.phase));
     const s = wm.beginEdit("a");
     assert.equal(s.update({ dx: 30, dy: 0 }).ok, true);
     const done = s.commit();
     assert.deepEqual([done.ok, done.reason, done.cancelled, done.restored, s.status], [false, "policy-violation", true, true, "cancelled"]);
     assert.deepEqual(at(wm), box(100, 100, 200, 100));
+    assert.deepEqual(phases, ["start", "commit", "restore"], "the refused commit is announced, then the put-back is for a reason other than the owner cancelling: phase restore");
     assert.equal(wm.canUndo, false, "and no history step is left");
   });
 
@@ -353,6 +356,22 @@ describe("cancel", () => {
     assert.equal(wm.canUndo, false);
     assert.equal(wm.log.length, 0);
     assert.deepEqual(replay(wm.origin, wm.log), wm.state);
+  });
+
+  test("without history the log still forgets a cancelled session; with ignored move commands nothing breaks", () => {
+    const plain = setup({ history: false });
+    const s = plain.beginEdit("a");
+    s.update({ dx: 30, dy: 0 });
+    s.cancel();
+    assert.deepEqual([plain.log.length, at(plain).x], [0, 100]);
+    const quiet = setup({ history: { ignore: ["window/move"] } });
+    const t = quiet.beginEdit("a");
+    t.update({ dx: 30, dy: 0 });
+    t.update({ dx: 60, dy: 0 });
+    assert.equal(t.cancel().ok, true);
+    assert.equal(at(quiet).x, 100);
+    assert.deepEqual(replay(quiet.origin, quiet.log, quiet.extensions), quiet.state);
+    assert.equal(quiet.canUndo, false);
   });
 
   test("a session with no update cancels without a trace", () => {
