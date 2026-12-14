@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 — history checkpoints for hosts that record their own undo steps (2026-12-14)
 
 Additive (ships as 0.3.1). The version is not bumped here; the release PR does that. (#44.)
 
