@@ -5,6 +5,7 @@
  * Runs in Node, workers and browsers.
  */
 import type { LayoutNode, ViewNode } from "./types/tree.mjs";
+import type { WindowInspection, WindowExplanation, TopicExplanation, CommandExplanation, ExplainTopic, UnknownWindow, ExplainModule } from "./explain.d.mts";
 import type {
   Bounds,
   BuiltInLayoutSpec,
@@ -797,6 +798,12 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
    * their companions (a chain a to b to c), up to `MAX_COMPANION_DEPTH`. Throws `TypeError` outside 1 to 16.
    */
   companionDepth?: number;
+  /**
+   * Installs the inspect/explain module (`import * as explain from "@johnhenry/window-algebra/explain"`), which turns on
+   * `wm.inspect`, `wm.explain` and `wm.explainCommand`. The manager does not import it itself, so a bundle that never
+   * asks "why?" does not carry it. Without it those methods throw `TypeError`. Throws `TypeError` for a value that is not the module.
+   */
+  explain?: ExplainModule;
   drops?: DropRegistry;
   /** Renders the focused output. */
   renderer?: Renderer;
@@ -958,7 +965,7 @@ export interface EditOptions extends EditModifiers {
  * `height`), which merge into the session's running request. Not both in one call.
  */
 export type EditInput = { dx?: number; dy?: number } | Partial<Point<number | "center"> & Size>;
-export type EditSessionStatus = "open" | "committed" | "cancelled" | "superseded" | "target-removed";
+export type EditSessionStatus = "open" | "committed" | "cancelled" | "superseded" | "target-removed" | "disposed";
 export interface EditSummary {
   /** The session's gesture id. */
   id: string;
@@ -972,8 +979,11 @@ export interface EditSummary {
   /** Whether any step was adjusted (a policy or size limit changed a request). */
   adjusted: boolean;
 }
-/** What `update`, `commit` and `cancel` return: the usual result, plus the geometry the update proposed and, for a commit, the summary. */
-export type EditResult = (Succeeded & { proposal?: ProposedRect; summary?: EditSummary }) | (Rejected & { proposal?: ProposedRect; cancelled?: true; restored?: boolean });
+/**
+ * What `update`, `commit` and `cancel` return: the usual result, plus the geometry the update proposed, for a commit the
+ * summary, and for a cancel `unrestored`: the windows a policy moved along that something else moved afterwards, which a cancel leaves where they are.
+ */
+export type EditResult = (Succeeded & { proposal?: ProposedRect; summary?: EditSummary; unrestored?: string[] }) | (Rejected & { proposal?: ProposedRect; cancelled?: true; restored?: boolean });
 /**
  * A programmatic interactive edit (`wm.beginEdit`): repeated `update`s, then `commit` (one labeled history step) or
  * `cancel` (everything goes back, no history step). Disposal cancels unfinished work; use `using`. Closed sessions answer
@@ -1000,7 +1010,7 @@ export interface EditSession extends Disposable {
   update(input: EditInput, modifiers?: EditModifiers): EditResult;
   /** End and keep. With `input`, that is the final proposal (one command); a refused commit puts everything back (`cancelled: true`). */
   commit(input?: EditInput, modifiers?: EditModifiers): EditResult;
-  /** End and undo: the window and every window a policy moved with it go back; unrelated changes stay. */
+  /** End and undo: the window and every window a policy moved with it go back; unrelated changes stay (a companion someone else moved meanwhile stays too, named in `unrestored`). No history step is left. */
   cancel(): EditResult;
   dispose(): void;
 }
@@ -1027,134 +1037,10 @@ export function proposeEdit(options: {
   modifiers?: EditModifiers;
 }): { ok: true; patch: Partial<Placement> } | { ok: false; reason: string; detail?: { field?: string; reason?: string } };
 
-// ------------------------------------------------------------------ inspect and explain
+// ------------------------------------------------------------------ inspect and explain (types only; the functions are in the `./explain` entry)
 
-export type ReasonEffect = "allows" | "blocks" | "limits" | "info";
-/** A stable machine `code`, its `effect`, English `message` and the detail that code carries (a rule, a policy, a field, a value...). */
-export interface Reason {
-  code: string;
-  effect: ReasonEffect;
-  message: string;
-  [detail: string]: unknown;
-}
-export const REASON_CODES: readonly string[];
-export type ExplainTopic = "geometry" | "visibility" | "focus" | "mode" | "rules";
-export const EXPLAIN_TOPICS: readonly ExplainTopic[];
-export type MeasuredGeometry =
-  | { ok: true; rect: Rect; source: "measured" }
-  | { ok: false; reason: "unmeasured" | "not-shown"; stale?: undefined }
-  | { ok: false; reason: "stale"; stale: true; previous: Rect };
-/** The last geometry request seen for a window: what was asked, what came of it, by which command. */
-export interface GeometryRequest {
-  command: "window/move" | "window/resize" | "window/detach";
-  fields: Partial<Record<"x" | "y" | "width" | "height", number | string>>;
-  outcome: EditOutcome | "rejected";
-  reason?: string;
-  category?: FailureCategory;
-  edits: EditEffect[];
-  /** Set when another window's edit moved this one (a companion): the window that was edited. */
-  via?: string;
-}
 export type PositionedBy = "stage" | "layout" | "css" | "placement";
 export function positionedBy(state: State, win: WindowRecord): PositionedBy;
-export interface WindowInspection {
-  ok: true;
-  id: string;
-  role: Role;
-  mode: Mode;
-  status: Status;
-  workspace: string | null;
-  positionedBy: PositionedBy;
-  geometry: {
-    /** The last request this manager saw (not after an undo, `load` or `reset`), or `null`. */
-    requested: GeometryRequest | null;
-    /** The stored placement (what the core accepted). */
-    accepted: Placement;
-    /** The renderer's measurement, or why there is none (`stale`: a render is still pending). */
-    measured: MeasuredGeometry;
-    resolved: ResolvedRect;
-  };
-  limits: { constraints: Constraints; limiting: string[]; sources: Record<string, { type: "rule"; rule: string } | { type: "override" } | { type: "window" }> };
-  snapping: { edges?: boolean; threshold?: number; magnet?: number; zones?: string | false };
-  visibility: { visible: boolean; presented: boolean };
-  focus: { focused: boolean; canFocus: boolean; inFocusOrder: boolean };
-  blocked: { blocked: false } | { blocked: true; by: string };
-  rules: { matching: RuleView[]; effective: RuleView[]; governed: Partial<Record<ContinuousField, GovernedField>> };
-  policies: { registered: PolicyDescription[]; last: PolicyReport | null };
-}
-export type UnknownWindow = { ok: false; outcome: "rejected"; reason: "unknown-window" | "foreign-reference"; category: "missing" };
-export interface TopicAnswer {
-  value: unknown;
-  reasons: Reason[];
-}
-export interface VisibilityExplanation extends TopicAnswer { value: boolean; visible: boolean; presented: boolean }
-export interface FocusExplanation extends TopicAnswer { value: boolean; focused: boolean; canFocus: boolean; inFocusOrder: boolean }
-export interface ModeExplanation extends TopicAnswer { value: PositionedBy; positionedBy: PositionedBy; mode: Mode; status: Status; role: Role; tiled: boolean }
-export interface GeometryExplanation extends TopicAnswer { value: boolean; limited: boolean; limiting: Reason[] }
-export interface RuleExplanation extends TopicAnswer {
-  value: boolean;
-  matching: RuleView[];
-  effective: RuleView[];
-  governed: Partial<Record<ContinuousField, GovernedField>>;
-  matched: { rule: string; index: number; enabled: boolean; priority: number; lifetime: RuleLifetime; reasons: Reason[] }[];
-  /** Each governed field now: `applied`, `displaced`, `overridden` or `claimed` (see `GovernedField`), with the `requested` value when a handler or policy adjusted the lease. */
-  leases: ({ field: ContinuousField; requested?: unknown } & GovernedField)[];
-  /** Ids of matching rules that are disabled. */
-  suppressed: string[];
-  overridden: { rule: string; field: string; code: "outranked" | "overridden-by-user"; by?: string }[];
-  /** Ids of the rules that govern the window's size limits now. */
-  limiting: string[];
-}
-export interface WindowExplanation {
-  ok: true;
-  id: string;
-  geometry: GeometryExplanation;
-  visibility: VisibilityExplanation;
-  focus: FocusExplanation;
-  mode: ModeExplanation;
-  rules: RuleExplanation;
-}
-export type TopicExplanation<T extends ExplainTopic> = { ok: true; id: string; topic: T } & {
-  geometry: GeometryExplanation;
-  visibility: VisibilityExplanation;
-  focus: FocusExplanation;
-  mode: ModeExplanation;
-  rules: RuleExplanation;
-}[T];
-/** What only a manager knows; `wm.inspect` and `wm.explain` fill it in. */
-export interface InspectContext {
-  /** A renderer's measurements by window id: an input, never read by the pure query. */
-  measured?: Readonly<Record<string, Rect>>;
-  /** A render is still pending, so `measured` describes the previous state. */
-  stale?: boolean;
-  stage?: Size;
-  last?: { command: string; fields: Record<string, unknown>; outcome: string; reason?: string; category?: string; edits?: EditEffect[]; policies?: PolicyReport; via?: string };
-  policies?: PolicyDescription[];
-}
-export function inspectWindow(state: State, id: string, context?: InspectContext): WindowInspection | UnknownWindow;
-export function explainWindow(state: State, id: string, context?: InspectContext): WindowExplanation | UnknownWindow;
-export function explainWindow<T extends ExplainTopic>(state: State, id: string, context: InspectContext & { topic: T }): TopicExplanation<T> | UnknownWindow;
-/** A dry run of a command and why it is or is not available. `ok` says the explanation was produced; `available` is whether the command would be accepted. */
-export interface CommandExplanation {
-  ok: true;
-  dryRun: true;
-  command: string | undefined;
-  /** The window the command names, when it exists. */
-  target?: string;
-  available: boolean;
-  outcome: EditOutcome | "rejected";
-  edits?: EditEffect[];
-  reason?: string;
-  category?: FailureCategory;
-  detail?: unknown;
-  policies?: PolicyReport;
-  /** Only what the dry run produced: the rejection (its `code` is the rejection reason), adjustments, the policies that limited it. */
-  because: Reason[];
-  /** The target window's current state, as background and never as a cause. */
-  context: Reason[];
-}
-export function explainCommand(state: State, command: Command, extensions?: LooseHandlers): CommandExplanation;
-export function explainResult(state: State, command: Command | { type?: unknown; id?: unknown }, result: UpdateResult): CommandExplanation;
 
 /** A callback result that is not a promise: an async callback is a type error (and a run-time `TypeError`). */
 export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;
@@ -1210,7 +1096,7 @@ export interface WindowManager<C extends { type: string } = never> {
    * `foreign-reference`, `disposed`) is a closed session with `ok: false` and the rejection. Throws `TypeError` for malformed options.
    */
   beginEdit(target: WindowTarget, options?: EditOptions): EditSession | RejectedEditSession;
-  /** Everything known about one window: requested, accepted and measured geometry, size limits, visibility, focus, blocking, rules, policies. */
+  /** Everything known about one window: requested, accepted and measured geometry, size limits, visibility, focus, blocking, rules, policies. Needs `createWindowManager({ explain })`. */
   inspect(target: WindowTarget, options?: { output?: string; stage?: Size }): WindowInspection | UnknownWindow;
   /** Why a window is where it is, shown, focusable and positioned as it is, as coded reasons; `topic` asks for one. */
   explain(target: WindowTarget, options?: { output?: string; stage?: Size }): WindowExplanation | UnknownWindow;

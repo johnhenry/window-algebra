@@ -552,9 +552,13 @@ export interface OverlayAnnotationInfo {
 }
 export interface OverlaySession extends Disposer {
   readonly name: string;
+  /** A number no other session of this overlay has (names may repeat); it is in the message when one session meets another's annotation. */
+  readonly id: number;
   readonly ended: boolean;
   show(annotation: OverlayAnnotation): AnnotationHandle;
   set(annotations: OverlayAnnotation[]): string[];
+  /** Change one of this session's own annotations in place; the overlay's or another session's is refused (`TypeError`). `undefined` for an unknown id. */
+  update(id: string, patch: Partial<OverlayAnnotation>): AnnotationHandle | undefined;
   clear(options?: { kind?: string }): void;
   /** The gesture finished: its annotations go. */
   commit(): void;
@@ -587,6 +591,7 @@ export interface Overlay extends Disposer {
   show(annotation: OverlayAnnotation): AnnotationHandle;
   /** Make the overlay's own annotations exactly this list, keyed by id. */
   set(annotations: OverlayAnnotation[]): string[];
+  /** Change one of the overlay's own annotations in place. A session's annotation is refused (`TypeError`): it is the session's own to change. */
   update(id: string, patch: Partial<OverlayAnnotation>): AnnotationHandle | undefined;
   remove(id: string): boolean;
   has(id: string): boolean;

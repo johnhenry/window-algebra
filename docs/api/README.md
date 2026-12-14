@@ -42,6 +42,7 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | `@johnhenry/window-algebra/css` | `src/css/compile.mjs` | `compile`, `toHTML`, `styleText`, `tracks`, `px`, `anchorName`, `tabId`, `panelId`, `SPLITTER_SIZE`, `BASE_CSS`, `RULES_CSS`, `CHROME_CSS`, `THEME_CSS`, `THEME_TOKENS`. |
 | `@johnhenry/window-algebra/react` | `src/bindings/react.mjs` | `createReactBindings`. React is passed in, not imported. |
 | `@johnhenry/window-algebra/element` | `src/bindings/element.mjs` | `defineWindowAlgebraElement`, `defineCommandPaletteElement`, `attachStage`. |
+| `@johnhenry/window-algebra/explain` | `src/explain.mjs` | `inspectWindow`, `explainWindow`, `explainCommand`, `explainResult`, `describeReason`, `REASON_CODES`, `EXPLAIN_TOPICS`, `MESSAGES`. Opt-in: `createWindowManager({ explain })` installs `wm.inspect`/`explain`/`explainCommand`. |
 | `@johnhenry/window-algebra/package.json` | `package.json` | The manifest. |
 
 The root entry re-exports `geometry` as a namespace (`import { geometry } from "@johnhenry/window-algebra"`; `geometry.constrainSize(...)`) and re-exports `SIDES` from the positioner as `POPUP_SIDES`. The bindings are **not** re-exported from the root entry, so importing the root never pulls in binding code.

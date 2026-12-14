@@ -3,7 +3,11 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createWindowManager, createState, update, inspectWindow, explainWindow, explainCommand, explainResult, REASON_CODES, EXPLAIN_TOPICS, isVisible, focusable } from "../src/index.mjs";
+import { createWindowManager as createManager, createState, update, isVisible, focusable } from "../src/index.mjs";
+import * as explain from "../src/explain.mjs";
+
+const { inspectWindow, explainWindow, explainCommand, explainResult, describeReason, REASON_CODES, EXPLAIN_TOPICS } = explain;
+const createWindowManager = (options = {}) => createManager({ explain, ...options });
 
 const floating = (id, x, y, width = 200, height = 100, extra = {}) => ({ type: "window/create", id, mode: "floating", placement: { x, y, width, height }, ...extra });
 const build = (state, commands) => commands.reduce((s, c) => {
@@ -11,7 +15,7 @@ const build = (state, commands) => commands.reduce((s, c) => {
   assert.equal(out.ok, true, JSON.stringify(c));
   return out.state;
 }, state);
-const codes = (reasons) => reasons.map((r) => r.code);
+const codes = (reasons) => reasons.map((r) => r.reason);
 const STAGE = { width: 600, height: 400 };
 const bounds = { name: "bounds", kind: "requirement", constrain: (r) => ({ x: Math.min(Math.max(r.x, 0), STAGE.width - r.width), y: Math.min(Math.max(r.y, 0), STAGE.height - r.height) }) };
 const grid = { name: "grid", prefer: (r) => ({ x: Math.round(r.x / 20) * 20, y: Math.round(r.y / 20) * 20 }) };
@@ -163,16 +167,16 @@ describe("size limits: min/max, their sources, and whether one is limiting now",
     wm.resize("free", { width: 900 });
     const out = wm.explain("free", { topic: "geometry" });
     assert.equal(out.limited, true);
-    assert.deepEqual(out.limiting.map((r) => [r.code, r.value, r.source]), [["max-width", 260, { type: "override" }]]);
-    const adjusted = out.reasons.filter((r) => r.code === "adjusted" || r.code === "size-limit");
-    assert.deepEqual(adjusted.map((r) => [r.code, r.field, r.requested ?? r.value]), [["adjusted", "width", 900], ["size-limit", "width", 260]]);
-    assert.equal(out.reasons.find((r) => r.effect === "limits" && r.code === "max-width").message, "It cannot be wider than 260px.");
+    assert.deepEqual(out.limiting.map((r) => [r.reason, r.value, r.source]), [["max-width", 260, { type: "override" }]]);
+    const adjusted = out.reasons.filter((r) => r.reason === "adjusted" || r.reason === "size-limit");
+    assert.deepEqual(adjusted.map((r) => [r.reason, r.field, r.requested ?? r.value]), [["adjusted", "width", 900], ["size-limit", "width", 260]]);
+    assert.equal(describeReason(out.reasons.find((r) => r.effect === "limits" && r.reason === "max-width")), "It cannot be wider than 260px.");
   });
 
   test("no size limit is said plainly, and a window with a default limit set to nothing is not limited", () => {
     const state = desk();
     const out = explainWindow(state, "tiled", { topic: "geometry" });
-    assert.equal(out.reasons.some((r) => r.code === "unconstrained"), true);
+    assert.equal(out.reasons.some((r) => r.reason === "unconstrained"), true);
     assert.deepEqual([out.limited, out.limiting], [false, []]);
     const zero = build(state, [{ type: "window/set-constraints", id: "free", constraints: { minWidth: 0, maxWidth: Infinity } }]);
     assert.equal(codes(explainWindow(zero, "free", { topic: "geometry" }).reasons).includes("unconstrained"), true);
@@ -183,16 +187,16 @@ describe("size limits: min/max, their sources, and whether one is limiting now",
     wm.addRule({ id: "narrow", match: { id: "host" }, set: { constraints: { maxWidth: 250 } }, lifetime: "continuous" });
     wm.addRule({ id: "tall", match: { id: "host" }, set: { constraints: { minHeight: 150 } }, lifetime: "continuous" });
     const host = wm.explain("host", { topic: "geometry" });
-    assert.deepEqual(host.reasons.filter((r) => r.effect === "limits").map((r) => [r.code, r.source]), [["min-height", { type: "rule", rule: "tall" }], ["max-width", { type: "rule", rule: "narrow" }]].sort());
+    assert.deepEqual(host.reasons.filter((r) => r.effect === "limits").map((r) => [r.reason, r.source]), [["min-height", { type: "rule", rule: "tall" }], ["max-width", { type: "rule", rule: "narrow" }]].sort());
     assert.equal(wm.inspect("host").limits.sources.maxWidth.rule, "narrow");
     wm.dispatch({ type: "window/set-constraints", id: "host", constraints: { maxWidth: 400 } });
-    assert.deepEqual(wm.explain("host", { topic: "geometry" }).reasons.find((r) => r.code === "max-width").source, { type: "override" });
+    assert.deepEqual(wm.explain("host", { topic: "geometry" }).reasons.find((r) => r.reason === "max-width").source, { type: "override" });
   });
 
   test("aspect ratio and increments are limits too, and an aspect ratio is limiting only on the ratio", () => {
     const state = build(desk(), [{ type: "window/set-constraints", id: "free", constraints: { aspectRatio: 2, widthIncrement: 10 } }]);
     const out = explainWindow(state, "free", { topic: "geometry" });
-    assert.deepEqual(out.reasons.filter((r) => r.effect === "limits" && /^(aspect|width-inc)/.test(r.code)).map((r) => [r.code, r.limiting]), [["aspect-ratio", true], ["width-increment", false]]);
+    assert.deepEqual(out.reasons.filter((r) => r.effect === "limits" && /^(aspect|width-inc)/.test(r.reason)).map((r) => [r.reason, r.limiting]), [["aspect-ratio", true], ["width-increment", false]]);
   });
 });
 
@@ -200,7 +204,7 @@ describe("snapping and policies: effective, suppressed and limiting, with reason
   test("snap zones and the edge magnet are reported as configuration of the input adapter, not as having acted", () => {
     const state = build(desk(), [{ type: "config/set", snap: { magnet: 12, zones: "halves" } }]);
     const out = explainWindow(state, "free", { topic: "geometry" });
-    assert.deepEqual(out.reasons.filter((r) => /^(snap-zones|edge-magnet)$/.test(r.code)).map((r) => [r.code, r.effect, r.zones ?? r.distance]), [["snap-zones", "info", "halves"], ["edge-magnet", "info", 12]]);
+    assert.deepEqual(out.reasons.filter((r) => /^(snap-zones|edge-magnet)$/.test(r.reason)).map((r) => [r.reason, r.effect, r.zones ?? r.distance]), [["snap-zones", "info", "halves"], ["edge-magnet", "info", 12]]);
     const off = build(desk(), [{ type: "config/set", snap: { edges: false, magnet: 0 } }]);
     assert.equal(codes(explainWindow(off, "free", { topic: "geometry" }).reasons).some((c) => c === "snap-zones" || c === "edge-magnet"), false);
     assert.equal(codes(explainWindow(state, "tiled", { topic: "geometry" }).reasons).includes("snap-zones"), false, "a tiled window is not snapped");
@@ -210,8 +214,8 @@ describe("snapping and policies: effective, suppressed and limiting, with reason
     const wm = createWindowManager({ state: desk(), policies: [grid, bounds, { name: "idle", prefer: () => null }, { name: "later", prefer: () => ({ x: 7 }), weight: 0.5 }] });
     wm.move("free", { x: 593, y: 27 });
     const out = wm.explain("free", { topic: "geometry" });
-    const named = out.reasons.filter((r) => r.code.startsWith("policy-"));
-    assert.deepEqual(named.map((r) => [r.code, r.policy, r.fields ?? null, r.because ?? null, r.by ?? null]), [
+    const named = out.reasons.filter((r) => r.reason.startsWith("policy-"));
+    assert.deepEqual(named.map((r) => [r.reason, r.policy, r.fields ?? null, r.because ?? null, r.by ?? null]), [
       ["policy-applied", "grid", ["y"], null, null],
       ["policy-limited", "bounds", ["x"], null, null],
       ["policy-suppressed", "grid", ["x"], "overridden", "bounds"],
@@ -225,14 +229,14 @@ describe("snapping and policies: effective, suppressed and limiting, with reason
     const wm = createWindowManager({ state: desk(), policies: [grid, bounds] });
     wm.move("free", { x: 13, y: 13 }, { bypass: true });
     const out = wm.explain("free", { topic: "geometry" });
-    assert.deepEqual(out.reasons.filter((r) => r.code === "policy-suppressed").map((r) => [r.policy, r.because]), [["grid", "bypassed"]]);
+    assert.deepEqual(out.reasons.filter((r) => r.reason === "policy-suppressed").map((r) => [r.policy, r.because]), [["grid", "bypassed"]]);
   });
 
   test("no policy at all: nothing about policies, and the last request's edits only", () => {
     const wm = createWindowManager({ state: desk() });
     wm.move("free", { x: 40 });
     const out = wm.explain("free", { topic: "geometry" });
-    assert.equal(out.reasons.some((r) => r.code.startsWith("policy-")), false);
+    assert.equal(out.reasons.some((r) => r.reason.startsWith("policy-")), false);
     assert.equal(wm.inspect("free").policies.last, null);
     assert.deepEqual(wm.inspect("free").policies.registered, []);
   });
@@ -257,9 +261,9 @@ describe("rules: matched, effective, disabled, outranked, overridden and limitin
       ["off", false, ["matched", "disabled"]],
       ["once", true, ["matched", "effective", "creation-only"]],
     ]);
-    assert.deepEqual(out.overridden, [{ rule: "one", field: "constraints", code: "outranked", by: "two" }]);
+    assert.deepEqual(out.overridden, [{ rule: "one", field: "constraints", reason: "outranked", by: "two" }]);
     assert.deepEqual([out.limiting, out.suppressed, out.value], [["two"], ["off"], true]);
-    assert.equal(out.reasons.find((r) => r.code === "outranked").message.includes('"two" outranks'), true);
+    assert.equal(describeReason(out.reasons.find((r) => r.reason === "outranked")).includes('"two" outranks'), true);
     assert.equal(out.matching.length, 4, "the rulesFor answer is still there");
   });
 
@@ -267,7 +271,7 @@ describe("rules: matched, effective, disabled, outranked, overridden and limitin
     const wm = ruled();
     wm.dispatch({ type: "window/set-constraints", id: "host", constraints: { maxWidth: 300 } });
     const out = wm.explain("host", { topic: "rules" });
-    assert.deepEqual(out.overridden.map((o) => [o.rule, o.code]), [["one", "overridden-by-user"], ["one", "outranked"], ["two", "overridden-by-user"]], "the user's edit holds against both rules; one is also outranked");
+    assert.deepEqual(out.overridden.map((o) => [o.rule, o.reason]), [["one", "overridden-by-user"], ["one", "outranked"], ["two", "overridden-by-user"]], "the user's edit holds against both rules; one is also outranked");
     assert.deepEqual(out.limiting, []);
   });
 
@@ -292,7 +296,7 @@ describe("visibility, focus and mode", () => {
     assert.deepEqual(codes(out.away.reasons), ["other-workspace"]);
     assert.deepEqual([out.away.reasons[0].workspace, out.away.reasons[0].active], ["two", "main"]);
     assert.deepEqual(codes(out.pin.reasons), ["visible", "sticky"], "sticky shows through from another workspace");
-    assert.equal(out.away.reasons[0].message, 'It is on workspace "two" and "main" is the one shown.');
+    assert.equal(describeReason(out.away.reasons[0]), 'It is on workspace "two" and "main" is the one shown.');
   });
 
   test("popped out, a hidden parent, and a fullscreen window covering the rest", () => {
@@ -364,36 +368,36 @@ describe("explainCommand: why is this unavailable, before dispatching", () => {
 
   test("a command that would be accepted: available, with its edits and no because", () => {
     const out = wm().explainCommand({ type: "window/move", id: "free", x: 10, y: 10 });
-    assert.deepEqual([out.ok, out.dryRun, out.available, out.outcome, out.command, out.target], [true, true, true, "applied", "window/move", "free"]);
-    assert.deepEqual(out.edits.map((e) => e.accepted), [10, 10]);
+    assert.deepEqual([out.ok, out.dryRun, out.available, out.wouldBe.outcome, out.command, out.target], [true, true, true, "applied", "window/move", "free"]);
+    assert.deepEqual(out.wouldBe.edits.map((e) => e.accepted), [10, 10]);
     assert.deepEqual(out.because, []);
   });
 
-  test("a rejection names the real reason and detail, with a message, and the target's state as background", () => {
+  test("a rejection names the real reason and detail, with data only, and the target's state as background", () => {
     const out = wm().explainCommand({ type: "window/resize", id: "free", width: 256 });
-    assert.deepEqual([out.available, out.outcome, out.reason, out.category], [false, "rejected", "policy-violation", "conflict"]);
-    assert.deepEqual(out.because, [{ code: "policy-violation", effect: "blocks", message: "A geometry requirement does not hold for the proposed geometry.", detail: { policy: "no-wide", reason: "too-wide" } }]);
-    assert.equal(out.detail.policy, "no-wide");
+    assert.deepEqual([out.available, out.wouldBe.outcome, out.wouldBe.reason, out.wouldBe.category], [false, "rejected", "policy-violation", "conflict"]);
+    assert.deepEqual(out.because, [{ reason: "policy-violation", effect: "blocks", detail: { policy: "no-wide", reason: "too-wide" } }]);
+    assert.equal(out.wouldBe.detail.policy, "no-wide");
     assert.deepEqual(out.context, []);
   });
 
   test("window/focus on a scratchpad window: rejected not-on-workspace, the context says it is in the scratchpad", () => {
     const out = wm().explainCommand({ type: "window/focus", id: "pad" });
-    assert.deepEqual([out.available, out.reason, out.category], [false, "not-on-workspace", "conflict"]);
+    assert.deepEqual([out.available, out.wouldBe.reason, out.wouldBe.category], [false, "not-on-workspace", "conflict"]);
     assert.deepEqual(codes(out.context), ["in-scratchpad"]);
-    assert.equal(out.because[0].code, "not-on-workspace");
+    assert.equal(out.because[0].reason, "not-on-workspace");
   });
 
   test("modal blocking: a window under a dialog cannot be detached, and the context names the modal", () => {
     const state = build(desk(), [{ type: "window/set-mode", id: "host", mode: "tiled" }]);
     const out = createWindowManager({ state }).explainCommand({ type: "window/detach", id: "host", x: 5, y: 5 });
-    assert.deepEqual([out.available, out.reason], [false, "blocked"]);
-    assert.equal(out.context.find((r) => r.code === "blocked-by-modal").modal, "ask");
+    assert.deepEqual([out.available, out.wouldBe.reason], [false, "blocked"]);
+    assert.equal(out.context.find((r) => r.reason === "blocked-by-modal").modal, "ask");
   });
 
   test("not available for what the window is: detach a floating window, move a tiled one (accepted, but placement-ignored context)", () => {
     const m = wm();
-    assert.equal(m.explainCommand({ type: "window/detach", id: "free" }).reason, "not-tiled");
+    assert.equal(m.explainCommand({ type: "window/detach", id: "free" }).wouldBe.reason, "not-tiled");
     const tiledMove = m.explainCommand({ type: "window/move", id: "tiled", x: 5 });
     assert.deepEqual([tiledMove.available, codes(tiledMove.context)], [true, ["placement-ignored", "tiled-by-layout"]]);
   });
@@ -401,12 +405,12 @@ describe("explainCommand: why is this unavailable, before dispatching", () => {
   test("an adjusted result says what was adjusted, by which limit or policy, and never more", () => {
     const m = wm();
     const wide = m.explainCommand({ type: "window/resize", id: "free", width: 250, x: 590 });
-    assert.deepEqual([wide.available, wide.outcome], [true, "adjusted"]);
-    assert.deepEqual(wide.because.map((r) => [r.code, r.policy ?? r.field]), [["policy-limited", "bounds"], ["adjusted", "x"]]);
+    assert.deepEqual([wide.available, wide.wouldBe.outcome], [true, "adjusted"]);
+    assert.deepEqual(wide.because.map((r) => [r.reason, r.policy ?? r.field]), [["policy-limited", "bounds"], ["adjusted", "x"]]);
     const sized = m.explainCommand({ type: "window/resize", id: "free", width: 100 });
     // width 100 is past the window's min-width of 120: the limit set it, and nothing else touched it
-    assert.deepEqual(sized.because.map((r) => [r.code, r.field ?? r.policy]), [["adjusted", "width"], ["size-limit", "width"]]);
-    assert.equal(sized.because.find((r) => r.code === "size-limit").limit, "min-width");
+    assert.deepEqual(sized.because.map((r) => [r.reason, r.field ?? r.policy]), [["adjusted", "width"], ["size-limit", "width"]]);
+    assert.equal(sized.because.find((r) => r.reason === "size-limit").limit, "min-width");
   });
 
   test("a dry run changes nothing: not the state, the log, the history, subscribers, renderers or the remembered request", () => {
@@ -423,11 +427,11 @@ describe("explainCommand: why is this unavailable, before dispatching", () => {
     const m = wm();
     const other = wm();
     const ghost = m.explainCommand({ type: "window/move", id: "ghost", x: 1 });
-    assert.deepEqual([ghost.ok, ghost.available, ghost.reason, ghost.category, ghost.target, ghost.context], [true, false, "unknown-window", "missing", undefined, []]);
-    assert.equal(m.explainCommand({ type: "nope/nothing" }).reason, "unknown-command");
-    assert.deepEqual([m.explainCommand(null).reason, m.explainCommand(null).command], ["invalid-command", undefined]);
-    assert.equal(m.explainCommand({ type: "window/move", id: other.ref("free"), x: 1 }).reason, "foreign-reference");
-    assert.equal(m.explainCommand({ type: "layout/set", layout: { type: "nonsense" } }).reason, "unknown-layout");
+    assert.deepEqual([ghost.ok, ghost.available, ghost.wouldBe.reason, ghost.wouldBe.category, ghost.target, ghost.context], [true, false, "unknown-window", "missing", undefined, []]);
+    assert.equal(m.explainCommand({ type: "nope/nothing" }).wouldBe.reason, "unknown-command");
+    assert.deepEqual([m.explainCommand(null).wouldBe.reason, m.explainCommand(null).command], ["invalid-command", undefined]);
+    assert.equal(m.explainCommand({ type: "window/move", id: other.ref("free"), x: 1 }).wouldBe.reason, "foreign-reference");
+    assert.equal(m.explainCommand({ type: "layout/set", layout: { type: "nonsense" } }).wouldBe.reason, "unknown-layout");
     assert.equal(m.explainCommand({ type: "window/move", id: m.ref("free"), x: 1 }).available, true, "a reference of its own is fine");
   });
 
@@ -450,7 +454,7 @@ describe("reason codes are stable and documented", () => {
     const walk = (value) => {
       if (Array.isArray(value)) value.forEach(walk);
       else if (value && typeof value === "object") {
-        if (typeof value.code === "string" && typeof value.effect === "string") seen.add(value.code);
+        if (typeof value.reason === "string" && typeof value.effect === "string") seen.add(value.reason);
         Object.values(value).forEach(walk);
       }
     };

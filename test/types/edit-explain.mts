@@ -1,8 +1,11 @@
-import { createWindowManager, createGeometryPipeline, explainWindow, explainCommand, inspectWindow, proposeEdit, REASON_CODES, EXPLAIN_TOPICS, MAX_COMPANION_DEPTH } from "../../src/index.mjs";
-import type { EditSession, RejectedEditSession, EditResult, EditSummary, WindowInspection, WindowExplanation, CommandExplanation, Reason, GeometryPolicy } from "../../src/index.mjs";
+import { createWindowManager, createGeometryPipeline, proposeEdit, MAX_COMPANION_DEPTH } from "../../src/index.mjs";
+import * as explain from "../../src/explain.mjs";
+import { explainWindow, explainCommand, inspectWindow, describeReason, REASON_CODES, EXPLAIN_TOPICS } from "../../src/explain.mjs";
+import type { EditSession, RejectedEditSession, EditResult, EditSummary, GeometryPolicy } from "../../src/index.mjs";
+import type { WindowInspection, WindowExplanation, CommandExplanation, Reason } from "../../src/explain.mjs";
 
 const link: GeometryPolicy = { name: "link", prefer: () => null, companions: (rect, ctx) => (ctx.companion ? { next: { x: (rect.x ?? 0) + ctx.companion.depth + ctx.companion.path.length } } : null) };
-const wm = createWindowManager({ policies: [link], companionDepth: 3, history: true });
+const wm = createWindowManager({ policies: [link], companionDepth: 3, history: true, explain });
 createGeometryPipeline([link], { companionDepth: MAX_COMPANION_DEPTH });
 
 // edit sessions
@@ -17,7 +20,7 @@ if (session.ok) {
   } else {
     void committed.cancelled;
   }
-  const status: "open" | "committed" | "cancelled" | "superseded" | "target-removed" = session.status;
+  const status: "open" | "committed" | "cancelled" | "superseded" | "target-removed" | "disposed" = session.status;
   void status;
   void done;
   session.cancel();
@@ -54,7 +57,8 @@ const everything = wm.explain("a");
 if (everything.ok) {
   const e: WindowExplanation = everything;
   const reasons: Reason[] = e.geometry.reasons;
-  void reasons[0]?.code;
+  void reasons[0]?.reason;
+void describeReason(reasons[0]!, { visible: "Shown", minimized: (r) => String(r.effect) });
   void e.rules.limiting;
 }
 const focus = wm.explain("a", { topic: "focus" });
@@ -65,7 +69,14 @@ if (rules.ok) void rules.overridden[0]?.by;
 wm.explain("a", { topic: "weather" });
 const plan: CommandExplanation = wm.explainCommand({ type: "window/focus", id: "a" });
 void plan.because[0]?.effect;
+if (!plan.wouldBe.ok) void plan.wouldBe.reason;
 void explainCommand(wm.state, { type: "window/move", id: "a", x: 1 }).available;
+// @ts-expect-error the explanation holds no reason of its own: it is in wouldBe
+void plan.reason;
+// @ts-expect-error a reason is data: its words come from describeReason
+void plan.because[0]?.message.length;
+// @ts-expect-error not the module
+createWindowManager({ explain: {} });
 void inspectWindow(wm.state, "a", { stale: true });
 void REASON_CODES.includes("visible");
 void EXPLAIN_TOPICS[0];

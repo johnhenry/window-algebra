@@ -248,7 +248,7 @@ const reconcileWindow = (ctx, id) => {
         continue;
       }
       // Taken back (not applied again) when the rules change or what the rule waited for can be there again.
-      if (!ctx.rulesChanged && !ctx.retry.has(field)) {
+      if (!ctx.rulesChanged && !retries(ctx, field, here())) {
         // Say so once, when the field first moves out from under the lease (`governedFields` keeps saying `displaced`).
         if (was && same(access.read(was, lease.applied), lease.applied)) note("displaced", { rule: lease.rule });
         continue;
@@ -313,13 +313,21 @@ const windowSetChanged = (before, after) => {
   return a.length !== b.length || b.some((key) => !Object.hasOwn(before.windows ?? {}, key));
 };
 
-/** Did a fullscreen window leave fullscreen (or close) and leave its output with no fullscreen window at all? */
-const screenFreed = (before, after) => {
-  const outputOf = (state, win) => state.workspaces?.[win.workspace]?.output;
-  return Object.values(before.windows ?? {}).some(
-    (win) => win.status === "fullscreen" && after.windows[win.id]?.status !== "fullscreen" && !Object.values(after.windows).some((other) => other.status === "fullscreen" && outputOf(after, other) === outputOf(before, win)),
-  );
+const outputOf = (state, win) => state.workspaces?.[win.workspace]?.output;
+
+/** The outputs whose fullscreen window left fullscreen (or closed) and that now have no fullscreen window at all. */
+const screensFreed = (before, after) => {
+  const freed = new Set();
+  for (const win of Object.values(before.windows ?? {})) {
+    if (win.status !== "fullscreen" || after.windows[win.id]?.status === "fullscreen") continue;
+    const output = outputOf(before, win);
+    if (!Object.values(after.windows).some((other) => other.status === "fullscreen" && outputOf(after, other) === output)) freed.add(output);
+  }
+  return freed;
 };
+
+/** Is `field` of window `win` to be taken back now? Only a status policy is limited to the outputs whose screen was freed. */
+const retries = (ctx, field, win) => ctx.retry.has(field) && (field !== "status" || ctx.freed.has(outputOf(ctx.after, win)));
 
 /**
  * Bring every window the change could affect in line with the continuous rules. `null` when nothing moved (the
@@ -338,9 +346,11 @@ export const reconcilePolicies = (before, after, run, command) => {
   const retry = new Set();
   if (!rulesChanged && spacesChanged(before, after) && asks(rules, "workspace")) retry.add("workspace");
   if (!rulesChanged && windowSetChanged(before, after) && asks(rules, "anchor")) retry.add("anchor");
-  // A fullscreen window that leaves fullscreen (or closes) frees the screen: a status policy another window displaced is tried again.
-  if (!rulesChanged && asks(rules, "status") && screenFreed(before, after)) retry.add("status");
-  const ctx = { state: after, before, after, events: [], effects: [], rulesChanged, retry, run, user: userOf(command) };
+  // A fullscreen window that leaves fullscreen (or closes) frees its output's screen: a status policy another window
+  // displaced is tried again, but only for a window on an output that was freed (another output's fullscreen window still owns its screen).
+  const freed = !rulesChanged && asks(rules, "status") ? screensFreed(before, after) : new Set();
+  if (freed.size > 0) retry.add("status");
+  const ctx = { state: after, before, after, events: [], effects: [], rulesChanged, retry, freed, run, user: userOf(command) };
   for (const id of Object.keys(after.windows)) {
     const win = ctx.state.windows[id];
     if (!win) continue;

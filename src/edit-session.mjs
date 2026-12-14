@@ -15,7 +15,7 @@ import { reject } from "./state/outcome.mjs";
 import { createGestureIntent, GESTURE_SOURCES, RESIZE_EDGES } from "./state/gesture.mjs";
 import { inTiledBase } from "./state/queries.mjs";
 import { edit as editOf } from "./state/outcome.mjs";
-import { trackGesture, noteResult, restoreOf } from "./state/gesture-restore.mjs";
+import { trackGesture, noteResult, restoreOf, unrestoredOf } from "./state/gesture-restore.mjs";
 import { proposeEdit, EDIT_KINDS, EDIT_MODIFIERS, modifierProblem } from "./interaction/edit.mjs";
 import { makeDisposable } from "./lifecycle.mjs";
 
@@ -26,8 +26,6 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const pickDefined = (source, fields) => Object.fromEntries(fields.filter((field) => source?.[field] !== undefined).map((field) => [field, source[field]]));
 const pickNumbers = (source, fields) => Object.fromEntries(fields.filter((field) => finite(source?.[field])).map((field) => [field, source[field]]));
 const sameValue = (a, b) => FIELDS.every((field) => Object.is(a?.[field], b?.[field]));
-
-let sequence = 0;
 
 /** Check an options object: programmer errors throw `TypeError`. Returns the normalized options. */
 const readOptions = (options) => {
@@ -83,10 +81,13 @@ const readInput = (what, input, kind) => {
  * @param {() => object} host.getState
  * @param {(command: object) => object} host.dispatch the manager's `dispatch`
  * @param {Map<string, string>} host.labels history labels by gesture token (read by the manager when it records a step)
- * @param {(token: string, before: object) => boolean} host.forget drop a session's history step when it ended where it began
+ * @param {(token: string, mode: "commit"|"cancel") => void} host.settle make the session's history one step (commit) or none (cancel) once it ends
+ * @param {(token: string) => void} host.ended a session ended: forget what the manager kept for it
  */
 export const createEditSessions = (host) => {
   const open = new Set();
+  // Session tokens count per manager, so a log never depends on what other managers did in the same process.
+  let sequence = 0;
 
   const begin = (id, rawOptions) => {
     const options = readOptions(rawOptions);
@@ -95,7 +96,7 @@ export const createEditSessions = (host) => {
     if (typeof id !== "string" || id === "" || !Object.hasOwn(state.windows, id)) return refuse("unknown-window");
     if (open.size > 0) return refuse("edit-in-progress", { id: [...open][0].target });
     const win = state.windows[id];
-    if (inTiledBase(state, win)) return refuse("not-floating");
+    if (inTiledBase(state, win) || win.status !== "normal") return refuse("not-floating");
     return openSession(id, options, state, win);
   };
 
@@ -122,6 +123,7 @@ export const createEditSessions = (host) => {
       status = next;
       open.delete(session);
       host.labels.delete(token);
+      host.ended(token);
     };
     const closedAnswer = () => refuse("edit-closed", { status });
     /** `null` while the target can still be edited; otherwise the rejection (a vanished target closes the session). */
@@ -131,7 +133,8 @@ export const createEditSessions = (host) => {
         if (status === "open") finish("target-removed");
         return refuse("unknown-window");
       }
-      return inTiledBase(state, state.windows[target]) ? refuse("not-floating") : null;
+      const win = state.windows[target];
+      return inTiledBase(state, win) || win.status !== "normal" ? refuse("not-floating") : null;
     };
 
     /** The geometry this input proposes: `{ patch }`, or the rejection. */
@@ -234,6 +237,7 @@ export const createEditSessions = (host) => {
           fields = kind === "move" ? pickDefined(placement, ["x", "y"]) : pickNumbers(placement, FIELDS);
         }
         if (fields === undefined || Object.keys(fields).length === 0) {
+          host.settle(token, "commit");
           finish("committed");
           return { ok: true, outcome: "unchanged", state: host.getState(), events: [], effects: [], edits: [], proposal, summary: summary(host.getState().windows[target].placement) };
         }
@@ -241,7 +245,7 @@ export const createEditSessions = (host) => {
         if (!out.ok) {
           // The adapter's rule: a refused commit is a cancel, so the window does not stay where a requirement refuses it.
           const back = putBack("restore");
-          host.forget(token, before);
+          host.settle(token, "cancel");
           finish("cancelled");
           return { ...out, cancelled: true, restored: back.ok };
         }
@@ -253,28 +257,38 @@ export const createEditSessions = (host) => {
         }
         const to = host.getState().windows[target].placement;
         const changed = !sameValue(to, origin);
+        host.settle(token, "commit");
         finish("committed");
         return { ...out, outcome: changed ? (adjusted ? "adjusted" : "applied") : "unchanged", edits: lastEdits.length ? lastEdits : out.edits, proposal, summary: summary(to) };
       },
 
-      /** End the edit and undo it: the window (and every window a policy moved with it) goes back, unrelated changes stay. */
+      /**
+       * End the edit and undo it: the window (and every window a policy moved with it) goes back, unrelated changes stay. A
+       * companion that something else moved after the session did is left where it is and named in `unrestored`.
+       */
       cancel() {
         if (status !== "open") return closedAnswer();
-        const state = host.getState();
-        if (!Object.hasOwn(state.windows, target)) {
-          // The target is gone: nothing to put back (companions stay where they were moved; undo takes them back).
-          finish("target-removed");
-          return { ok: true, outcome: "unchanged", state, events: [], effects: [], edits: [] };
-        }
-        if (!started) {
-          finish("cancelled");
-          return { ok: true, outcome: "unchanged", state, events: [], effects: [], edits: [] };
-        }
-        const out = putBack();
-        if (out.ok) host.forget(token, before);
-        finish("cancelled");
-        return out;
+        return cancelNow("cancelled");
       },
+    };
+    /** Put everything back and end the session with `final` as its status (`cancelled`; `disposed` when the manager goes). */
+    const cancelNow = (final) => {
+      const state = host.getState();
+      const nothing = { ok: true, outcome: "unchanged", state, events: [], effects: [], edits: [], unrestored: [] };
+      if (!Object.hasOwn(state.windows, target)) {
+        // The target is gone: nothing to put back (companions stay where they were moved; undo takes them back).
+        finish(final === "cancelled" ? "target-removed" : final);
+        return nothing;
+      }
+      if (!started) {
+        finish(final);
+        return nothing;
+      }
+      const unrestored = unrestoredOf(track, state);
+      const out = putBack();
+      host.settle(token, "cancel");
+      finish(final);
+      return { ...out, unrestored };
     };
     makeDisposable(session, () => {
       if (status === "open") session.cancel();
@@ -286,7 +300,7 @@ export const createEditSessions = (host) => {
       enumerable: false,
       value: (next, { restore = false } = {}) => {
         if (status !== "open") return;
-        if (restore && Object.hasOwn(host.getState().windows, target)) session.cancel();
+        if (restore && Object.hasOwn(host.getState().windows, target)) cancelNow(next);
         if (status === "open") finish(next);
       },
     });
@@ -310,6 +324,17 @@ export const createEditSessions = (host) => {
     /** End every open session: `restore` puts its window back first (manager disposal); otherwise the state is left as it is. */
     closeAll(status, options) {
       for (const session of [...open]) session.close(status, options);
+    },
+    /** Is `token` the gesture token of a session that is open? */
+    owns: (token) => token != null && [...open].some((session) => session.id === token),
+    /**
+     * A geometry command that is not the session's own changed windows: a session whose target is among them is superseded
+     * (its window is left as that command made it; nothing is put back).
+     */
+    noteForeign(command, out) {
+      if (open.size === 0) return;
+      const touched = new Set([command?.id, ...(out.edits ?? []).map((entry) => entry.id)]);
+      for (const session of [...open]) if (command?.gesture !== session.id && touched.has(session.target)) session.close("superseded");
     },
     /** Notifications from the manager: a closed target ends its session. */
     noteEvents(events) {

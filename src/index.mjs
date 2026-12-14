@@ -91,7 +91,6 @@ export { update, reduce, replay, COMMANDS } from "./state/update.mjs";
 export { batch } from "./state/batch.mjs";
 export { GESTURE_PHASES, GESTURE_KINDS, GESTURE_SOURCES, RESIZE_EDGES, validIntent, createGestureIntent, logicalSides } from "./state/gesture.mjs";
 export { createGeometryPipeline, describePolicies, POLICY_KINDS, PIPELINE_COMMANDS, MAX_COMPANION_DEPTH } from "./state/policies.mjs";
-export { inspectWindow, explainWindow, explainCommand, explainResult, REASON_CODES, EXPLAIN_TOPICS } from "./state/explain.mjs";
 export { defineHandlers } from "./state/handlers.mjs";
 export { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
 export { MODIFIERS, MODIFIER_TYPES, withModifiers, suppressesGaps, applyModifiersToOps, validModifiers } from "./state/modifiers.mjs";

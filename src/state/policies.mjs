@@ -255,6 +255,32 @@ const magnetOf = (command) => {
 
 const FLIP = { e: "w", w: "e", ne: "nw", nw: "ne", se: "sw", sw: "se" };
 
+const close = (a, b) => Math.abs(a - b) < 1e-6;
+
+/**
+ * Keeping a resize anchored after the requirements changed a size. A resize that grabs the west (north) edge moves `x` (`y`)
+ * so the east (south) edge stays put; a centered one moves it so the center stays put. When a requirement then gives the
+ * window another width (height), the position is recomputed from that same fixed edge (or center). Only for a resize that
+ * really was anchored that way (read from the proposal and the window as it is), and a requirement that moved the position
+ * itself wins. `null` when nothing moves.
+ */
+const reanchor = (proposal, final, current, kind, intent) => {
+  if (kind !== "resize" || !intent.edge || intent.edge === "pinch") return null;
+  // The grabbed edge is physical; positions are measured from the inline-start edge, so an rtl stage is mirrored.
+  const edge = intent.direction === "rtl" ? intent.edge.replace(/[ew]/, (side) => FLIP[side]) : intent.edge;
+  const out = {};
+  for (const [position, size, low] of [["x", "width", "w"], ["y", "height", "n"]]) {
+    if (![proposal, final, current].every((rect) => finite(rect[position]) && finite(rect[size]))) continue;
+    if (close(proposal[size], final[size]) || !close(proposal[position], final[position])) continue;
+    if (!close(proposal[size], current[size]) && close(proposal[position] + proposal[size] / 2, current[position] + current[size] / 2)) {
+      out[position] = proposal[position] + proposal[size] / 2 - final[size] / 2;
+    } else if (edge.includes(low) && close(proposal[position] + proposal[size], current[position] + current[size])) {
+      out[position] = proposal[position] + proposal[size] - final[size];
+    }
+  }
+  return Object.keys(out).length ? out : null;
+};
+
 /**
  * The built-in edge magnet: a preference (weight 1, listed after every host policy) that pulls the proposal's edges onto
  * the edges of `command.magnet.targets` (rects in the window's own coordinates) within `command.magnet.distance`. It
@@ -298,6 +324,8 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
     policies: info,
   });
   const orderOf = (name) => everything.find((p) => p.name === name).order;
+  /** The depth a command runs with: the one the manager logged with it (so a replay follows the original), else the configured one. */
+  const depthOf = (command) => (Number.isInteger(command.companionDepth) && command.companionDepth >= 1 && command.companionDepth <= MAX_COMPANION_DEPTH ? command.companionDepth : companionDepth);
 
   const handler = (state, command) => {
     // No policy and no magnet data: the pipeline has no opinion, and the command is exactly what it would have been.
@@ -372,7 +400,13 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       }
       const proposal = { ...start, ...Object.fromEntries(Object.entries(decided).map(([field, item]) => [field, item.value])) };
 
-      const settled = settle(proposal, ctx, reqs, open);
+      let settled = settle(proposal, ctx, reqs, open);
+      const anchored = reanchor(proposal, settled.rect, current, kind, intent);
+      if (anchored) {
+        // The requirements hold for the re-anchored position too (and win over it where they move it again).
+        const again = settle({ ...settled.rect, ...anchored }, ctx, reqs, open);
+        settled = { rect: again.rect, changedBy: { ...settled.changedBy, ...again.changedBy } };
+      }
       const final = settled.rect;
 
       // A preference whose accepted value did not survive the requirements is suppressed, naming the requirement.
@@ -400,7 +434,7 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       /** Every window that is part of this edit so far: what it settles at, what was asked of it, and how we got there. */
       const settledIds = new Map([[win.id, { rect: final, asked: start, path: [win.id], by: [] }]]);
       let level = [{ id: win.id, rect: final, ctx, path: [win.id] }];
-      for (let depth = 1; depth <= companionDepth && level.length > 0; depth += 1) {
+      for (let depth = 1; depth <= depthOf(command) && level.length > 0; depth += 1) {
         const requests = new Map();
         for (const source of level) {
           for (const policy of active) {
@@ -484,7 +518,9 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
         if (!sameFinite(kept, item.final)) withCompanion(item.id, () => verify({ ...item.final, ...kept }, Object.freeze({ ...item.ctx, stored: true }), reqs, FIELDS.filter((field) => finite(kept[field]))));
         for (const field of changed) edits.push(edit(item.id, field, field in item.requested ? item.requested[field] : item.current[field], next.windows[item.id].placement[field]));
       }
-      info = { ...info, companions: extra.map((item) => item.id), ...(companionDepth > 1 && extra.length ? { hops: extra.map((item) => ({ id: item.id, of: item.of, depth: item.depth, policies: item.by })) } : {}) };
+      // With a chain allowed, say so when the last allowed hop was reached: the windows it moved were not asked for companions of their own.
+      const reached = depthOf(command) > 1 && extra.some((item) => item.depth === depthOf(command));
+      info = { ...info, companions: extra.map((item) => item.id), ...(depthOf(command) > 1 && extra.length ? { hops: extra.map((item) => ({ id: item.id, of: item.of, depth: item.depth, policies: item.by })) } : {}), ...(reached ? { depthLimitReached: true } : {}) };
       return { state: next, events, effects, edits, policies: info };
     } catch (error) {
       if (error instanceof PolicyFault) return rejection(state, command, error, info);
@@ -516,6 +552,9 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
     /** Extension handlers (`{ "window/move": …, "window/resize": …, "window/detach": … }`) for `update`, `batch`, `replay` and `createWindowManager`. */
     extensions: Object.freeze(Object.fromEntries(PIPELINE_COMMANDS.map((type) => [type, handler]))),
     describe: () => describePolicies(policies),
+    /** Do any of these policies hang other windows off an edit (`companions`)? The manager then logs the depth with each geometry command. */
+    chains: policies.some((policy) => typeof policy.companions === "function"),
+    companionDepth,
   });
 };
 

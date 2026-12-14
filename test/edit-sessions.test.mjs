@@ -461,7 +461,7 @@ describe("closing a session: commit, cancel, disposal, removal, replacement", ()
     assert.equal(s.closed, true);
   });
 
-  test("wm.dispose() cancels an open session first, and wm.own(session) releases it with the manager", () => {
+  test("wm.dispose() puts an open session's window back first (status disposed), and wm.own(session) releases it with the manager", () => {
     const wm = setup();
     const s = wm.own(wm.beginEdit("a"));
     s.update({ dx: 25, dy: 0 });
@@ -469,7 +469,7 @@ describe("closing a session: commit, cancel, disposal, removal, replacement", ()
     assert.equal(state(), 125);
     wm.dispose();
     assert.equal(state(), 100);
-    assert.equal(s.status, "cancelled");
+    assert.equal(s.status, "disposed");
     assert.equal(s.update({ dx: 1 }).reason, "edit-closed");
   });
 

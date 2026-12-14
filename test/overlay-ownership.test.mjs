@@ -40,9 +40,10 @@ describe("annotation ownership", () => {
     assert.throws(() => one.show(guide("mine")), /belongs to the overlay/);
     assert.throws(() => two.set([guide("s")]), /belongs to one/);
     assert.equal(overlay.annotations.length, 2);
-    // the owner may update its own, and overlay.update keeps the owner
+    // the owner may update its own; overlay.update is the overlay's and cannot touch a session's
     assert.doesNotThrow(() => one.show(guide("s", 50)));
-    overlay.update("s", { at: 60 });
+    assert.throws(() => overlay.update("s", { at: 60 }), /belongs to one/);
+    one.update("s", { at: 60 });
     assert.equal(overlay.annotations.find((a) => a.id === "s").session, "one");
     // a session's set replaces only its own
     one.set([]);

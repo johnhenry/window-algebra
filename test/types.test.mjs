@@ -24,6 +24,7 @@ const ENTRIES = {
   "./css": ["src/css/compile.mjs", "src/css/compile.d.mts"],
   "./react": ["src/bindings/react.mjs", "src/bindings/react.d.mts"],
   "./element": ["src/bindings/element.mjs", "src/bindings/element.d.mts"],
+  "./explain": ["src/explain.mjs", "src/explain.d.mts"],
 };
 
 describe("package.json: every export has a types condition", () => {
