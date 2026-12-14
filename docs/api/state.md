@@ -78,7 +78,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 | `app` | string | absent | Stored only when given. An application or window-class id (like `WM_CLASS`), matched by rules. |
 | `sticky` | `true` | absent | Set by `window/set-sticky`. The window is visible on every workspace of its output. |
 | `scratchpad` | `true` | absent | Set by `window/to-scratchpad`. Cleared when the window is moved to a workspace directly. |
-| `policy` | `{ draggable?, constraints? }` | absent | Present only while a continuous [rule](./queries.md#rules) governs a field: `{ rule, base, applied, size? }`, or `{ overridden: true }` once the user changed it (kept as long as the window exists; `window/release-override` lifts it). Read it with `governedFields(win)` / `rulesFor`. |
+| `policy` | `{ [ContinuousField]?: lease }` | absent | Present only while a continuous [rule](./queries.md#rules) governs a field: `{ rule, base, applied, size? }`, or `{ overridden: true }` once the user changed it (kept as long as the window exists; `window/release-override` lifts it). Read it with `governedFields(win)` / `rulesFor`. |
 
 Default layer by role: `notification` → `"notification"`; `popover`, `menu`, `tooltip` → `"popover"`; any other role with `modal: true` → `"modal"`; `panel` → `"top"`; everything else → `"normal"`.
 

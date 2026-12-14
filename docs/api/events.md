@@ -92,7 +92,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `rule/enabled` | `id`, `index` | `rule/enable`, `rule/toggle` |
 | `rule/disabled` | `id`, `index` | `rule/disable`, `rule/toggle` |
 | `rule/moved` | `id`, `index`, `previous` | `rule/move` |
-| `window/policy-changed` | `id`, `field` (`draggable` or `constraints`), `change` (`applied`, `updated`, `withdrawn`, `released`, `overridden`), `rule?` | any command that makes a continuous rule take, change, give back or leave a window's field; see [Rules](./queries.md#rules) |
+| `window/policy-changed` | `id`, `field` (a `ContinuousField`), `change` (`applied`, `updated`, `withdrawn`, `released`, `overridden`, `skipped`), `rule?`, `reason?` (for `skipped`) | any command that makes a continuous rule take, change, give back or leave a window's field; see [Rules](./queries.md#rules) |
 
 ### Manager-only events
 

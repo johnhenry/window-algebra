@@ -63,7 +63,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw, in any hook or while its answer was read (`category` failed; `detail.policy`, `detail.hook`) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
-| `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |
+| `invalid-field` | `window/release-override` (`field` is not one of `CONTINUOUS_FIELDS`) |
 | `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder`, `rule/add`, `rule/move` |
 | `invalid-weights` | `layout/resize-split` |
 | `missing-value` | `layout/resize-split` |

@@ -18,7 +18,7 @@ import { treeFrom, treeFromBsp, treeSetSizesAt, treeReconcile, treeIds, treeReso
 import { modalTarget, descendantsOf, focusable, isVisible, isBlocked, isDescendantOf, isSticky, fullscreenWindow, visibleWindows, shownTiledIds } from "./queries.mjs";
 import { dropHandlers, swapWindows, DRAG_MODES, isDroppable } from "./drops.mjs";
 import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, findRule, hasContinuous, CONTINUOUS_FIELDS, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
-import { reconcilePolicies } from "./policy.mjs";
+import { reconcilePolicies, bindPolicyRunner } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
@@ -1502,11 +1502,14 @@ export const update = (state, command, extensions, options) => {
   return finish(state, command, policed(state, handlers[command.type](state, command)), options);
 };
 
+// A structural policy changes a window through the handler a user's command would run.
+bindPolicyRunner((state, command) => handlers[command.type](state, command));
+
 /** After an accepted command, keep continuous rule policies in step (a no-op unless some exist or the rules changed). */
 const policed = (before, out) => {
   if (out.state === before || out.events?.some((event) => event.type === "command/rejected")) return out;
   const policy = reconcilePolicies(before, out.state);
-  return policy ? { ...out, state: policy.state, events: [...(out.events ?? []), ...policy.events], effects: [...(out.effects ?? []), RENDER] } : out;
+  return policy ? { ...out, state: policy.state, events: [...(out.events ?? []), ...policy.events], effects: [...(out.effects ?? []), ...policy.effects, RENDER] } : out;
 };
 
 /** `update` returning only the next state. */

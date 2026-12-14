@@ -83,7 +83,7 @@ describe("a user's edit always wins (review 1)", () => {
     wm.create({ id: "w", app: "x" });
     assert.equal(wm.clearOverride("w", "draggable").outcome, "unchanged");
     assert.deepEqual(pick(wm.clearOverride("ghost", "draggable")), { ok: false, outcome: "rejected", reason: "unknown-window", category: "missing" });
-    assert.deepEqual(pick(wm.clearOverride("w", "layer")), { ok: false, outcome: "rejected", reason: "invalid-field", category: "invalid" });
+    assert.deepEqual(pick(wm.clearOverride("w", "sticky")), { ok: false, outcome: "rejected", reason: "invalid-field", category: "invalid" });
     assert.equal(wm.clearOverride(wm.ref("w"), "draggable").ok, true, "a window reference works too");
   });
 
@@ -421,9 +421,9 @@ describe("rule handles inside a transaction (nit)", () => {
 });
 
 describe("createState validates and canonicalizes config.rules (nit)", () => {
-  test("unknown keys, malformed rules and continuous structural fields throw", () => {
+  test("unknown keys, malformed rules and continuous fields that cannot be governed throw", () => {
     assert.throws(() => createState({ config: { rules: [{ bogus: 1 }] } }), TypeError);
-    assert.throws(() => createState({ config: { rules: [{ lifetime: "continuous", set: { mode: "floating" } }] } }), TypeError);
+    assert.throws(() => createState({ config: { rules: [{ lifetime: "continuous", set: { mode: "floating", sticky: true } }] } }), TypeError);
     assert.throws(() => createState({ config: { rules: [{ set: { layer: "nope" } }] } }), TypeError);
     assert.throws(() => createState({ config: { rules: "x" } }), TypeError);
   });

@@ -56,7 +56,7 @@ describe("stable rule ids (#27)", () => {
 
   test("malformed rules are refused as invalid", () => {
     const state = createState();
-    for (const rule of [null, [], { id: "" }, { id: "__proto__" }, { enabled: "yes" }, { priority: NaN }, { lifetime: "forever" }, { nope: 1 }, { lifetime: "continuous", set: { layer: "top" } }]) {
+    for (const rule of [null, [], { id: "" }, { id: "__proto__" }, { enabled: "yes" }, { priority: NaN }, { lifetime: "forever" }, { nope: 1 }, { lifetime: "continuous", set: { nope: 1 } }, { lifetime: "continuous", set: { placement: { depth: 1 } } }]) {
       assert.deepEqual(reason(state, { type: "rule/add", rule }), ["invalid-rule", "invalid"], JSON.stringify(rule));
     }
     assert.deepEqual(reason(state, { type: "rule/add", rule: {}, index: 3 }), ["invalid-index", "invalid"]);
@@ -216,7 +216,7 @@ describe("continuous policies (#27)", () => {
   });
 
   test("the match ending (the window stops matching) gives the field back; starting to match takes it", () => {
-    let state = run(createState(), { type: "rule/add", rule: policy({ match: { title: "Terminal" }, set: { constraints: { minWidth: 300 } } }) }, { type: "window/create", id: "w", title: "Notes", mode: "floating", placement: { width: 100 } });
+    let state = run(createState(), { type: "rule/add", rule: policy({ match: { title: "Terminal" }, set: { constraints: { minWidth: 300 } } }) }, { type: "window/create", id: "w", title: "Notes" }, { type: "window/set-mode", id: "w", mode: "floating" }, { type: "window/resize", id: "w", width: 100 });
     assert.equal(state.windows.w.constraints.minWidth, undefined);
     assert.equal(state.windows.w.placement.width, 100);
     state = run(state, { type: "window/set-title", id: "w", title: "Terminal" });
@@ -278,8 +278,9 @@ describe("continuous policies (#27)", () => {
     assert.deepEqual(state.windows.t.constraints, { minWidth: 100, maxWidth: 900 });
   });
 
-  test("only record fields can be continuous", () => {
-    assert.deepEqual(reason(createState(), { type: "rule/add", rule: { lifetime: "continuous", set: { mode: "floating" } } }), ["invalid-rule", "invalid"]);
+  test("only the governed fields can be continuous", () => {
+    assert.deepEqual(reason(createState(), { type: "rule/add", rule: { lifetime: "continuous", set: { data: 1 } } }), ["invalid-rule", "invalid"]);
+    assert.deepEqual(reason(createState(), { type: "rule/add", rule: { lifetime: "continuous", set: { mode: "floating", sticky: true } } }), ["invalid-rule", "invalid"]);
   });
 
   test("bulk replacement: ids you give keep their policies; the rest are withdrawn (and handles go stale)", () => {

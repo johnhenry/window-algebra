@@ -411,7 +411,7 @@ Pins (`draggable: false`) or unpins (anything else, including omitted) a window.
 { type: "window/release-override", id, field }
 ```
 
-Hands a field that a user's edit has been holding back (a continuous-[rule](./queries.md#rules) override, which otherwise lasts as long as the window) to the rules again. If a continuous rule still matches, it takes the field at once. `field` is `draggable` or `constraints`. `unchanged` when the field is not overridden. Manager: `wm.clearOverride(id, field)`.
+Hands a field that a user's edit has been holding back (a continuous-[rule](./queries.md#rules) override, which otherwise lasts as long as the window) to the rules again. If a continuous rule still matches, it takes the field at once. `field` is one of `CONTINUOUS_FIELDS`. `unchanged` when the field is not overridden. Manager: `wm.clearOverride(id, field)`.
 
 - **Events:** `window/override-released { id, field }`, then `window/policy-changed` when a rule takes the field.
 - **Effects:** `render`.
