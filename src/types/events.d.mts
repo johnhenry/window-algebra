@@ -77,6 +77,7 @@ export type RejectionReason =
   | "unknown-rule"
   | "invalid-rule"
   | "duplicate-rule-id"
+  | "invalid-label"
   | "invalid-namespace"
   | "invalid-extension-data"
   | "future-extension-version"
@@ -184,6 +185,11 @@ export interface WindowDataChanged {
 export interface ExtensionChanged {
   type: "extension/changed";
   namespace: string;
+}
+/** An explicit undo step was recorded (`history/checkpoint`); the state is unchanged. */
+export interface HistoryCheckpointed {
+  type: "history/checkpointed";
+  label?: string;
 }
 export interface WindowConstrained {
   type: "window/constrained";
@@ -433,6 +439,7 @@ export type UpdateEvent =
   | WindowRetitled
   | WindowDataChanged
   | ExtensionChanged
+  | HistoryCheckpointed
   | WindowConstrained
   | WindowSwapped
   | WindowDropped

@@ -20,7 +20,7 @@ They live next to the source (`.d.mts` beside `.mjs`), so `files: ["src"]` alrea
 
 ## Commands: a discriminated union
 
-`Command` is a union of 69 interfaces keyed by `type`, each with its exact payload. Narrow it with `switch (command.type)`, and `update`, `wm.dispatch` and every convenience method are checked against it.
+`Command` is a union of 70 interfaces keyed by `type`, each with its exact payload. Narrow it with `switch (command.type)`, and `update`, `wm.dispatch` and every convenience method are checked against it.
 
 ```ts
 import { update, type Command, type CommandOf, type Event } from "@johnhenry/window-algebra";
@@ -108,7 +108,7 @@ update(state, { type: "window/move", id: "a", x: "bogus" }, {}); // error: a bui
 
 ## Events and effects
 
-`Event` is the union of the 49 event interfaces (`UpdateEvent` for those `update` returns, `ManagerEvent` for `history/changed`, `state/loaded`, `state/load-rejected`), with the exact fields documented in [Events](./events.md); `EventOf<"window/focused">` picks one. `Effect` is `{ type: "render" } | { type: "focus"; id: string | null }`. `command/rejected.reason` is a `RejectionReason` (every reason in [Errors](./errors.md)), widened to `string` because an extension may add its own. `update` returns `UpdateResult = Succeeded | Rejected` (discriminated on `ok` and `outcome`; see [Results](./manager.md#results-ok-outcome-edits-change)); `batch` and the manager's transactions return `BatchResult`, and a transaction callback receives a `StagedManager<C>`.
+`Event` is the union of the 50 event interfaces (`UpdateEvent` for those `update` returns, `ManagerEvent` for `history/changed`, `state/loaded`, `state/load-rejected`), with the exact fields documented in [Events](./events.md); `EventOf<"window/focused">` picks one. `Effect` is `{ type: "render" } | { type: "focus"; id: string | null }`. `command/rejected.reason` is a `RejectionReason` (every reason in [Errors](./errors.md)), widened to `string` because an extension may add its own. `update` returns `UpdateResult = Succeeded | Rejected` (discriminated on `ok` and `outcome`; see [Results](./manager.md#results-ok-outcome-edits-change)); `batch` and the manager's transactions return `BatchResult`, and a transaction callback receives a `StagedManager<C>`.
 
 ## State
 

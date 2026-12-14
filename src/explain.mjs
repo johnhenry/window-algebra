@@ -122,6 +122,7 @@ export const MESSAGES = Object.freeze({
   "invalid-intent": "The gesture intent is malformed.",
   disposed: "The manager is disposed: it takes no more commands.",
   "foreign-reference": "That window reference belongs to another manager.",
+  "invalid-label": "A checkpoint label is a non-empty string.",
   "invalid-namespace": "An extension namespace is a non-empty string of at most 128 characters.",
   "invalid-extension-data": "The extension data is not plain JSON of a storable size, or its registration refused it (detail.reason says why).",
   "future-extension-version": "The extension data was written by a newer version than this registration supports.",

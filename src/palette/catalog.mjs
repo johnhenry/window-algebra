@@ -119,6 +119,8 @@ export const COMMAND_CATALOG = Object.freeze({
   "rule/disable": entry("Disable rule", "Configuration", [text("id", "Rule id")], { keywords: "policy off" }),
   "rule/toggle": entry("Toggle rule", "Configuration", [text("id", "Rule id")], { keywords: "policy" }),
   "rule/move": entry("Reorder rule", "Configuration", [text("id", "Rule id"), num("index", "Position (0 = first)")], { keywords: "policy order" }),
+  // ---- history
+  "history/checkpoint": entry("Checkpoint", "History", [ask(text("label", "Label"))], { keywords: "undo step history mark save point" }),
 });
 
 // ------------------------------------------------------------------ availability

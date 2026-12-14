@@ -15,7 +15,7 @@
 
 ## Event catalogue
 
-The table lists every event type (49), grouped by subject. "Emitted by" names commands; *focus policy* and *refocus* are the shared steps described in [Commands › Shared behaviour](./commands.md#shared-behaviour), and can follow many commands.
+The table lists every event type (50), grouped by subject. "Emitted by" names commands; *focus policy* and *refocus* are the shared steps described in [Commands › Shared behaviour](./commands.md#shared-behaviour), and can follow many commands.
 
 ### Rejections
 
@@ -88,6 +88,7 @@ The table lists every event type (49), grouped by subject. "Emitted by" names co
 | `config/changed` | `patch` | `config/set` |
 | `rules/changed` | `rules` | `rules/set`, `config/set` with `rules`, and every `rule/*` command that changes the list (after its own event) |
 | `extension/changed` | `namespace` | `extension/set`, `extension/remove` (the [extension-data slot](./extensions.md) changed under that namespace; read the new value from the state) |
+| `history/checkpointed` | `label?` | `history/checkpoint` (an explicit undo step; the state is unchanged apart from being a new object) |
 | `rule/added` | `id`, `index` | `rule/add` |
 | `rule/replaced` | `id`, `index` | `rule/replace` |
 | `rule/removed` | `id`, `index` (where it was) | `rule/remove` |

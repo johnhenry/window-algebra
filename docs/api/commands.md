@@ -19,6 +19,7 @@ A command is a plain object that expresses intent: `{ type: "window/focus", id: 
 - [Layout](#layout): [`layout/set`](#layoutset), [`layout/to-tree`](#layoutto-tree), [`layout/set-ratio`](#layoutset-ratio), [`layout/rotate-split`](#layoutrotate-split), [`layout/resize-split`](#layoutresize-split), [`layout/toggle`](#layouttoggle)
 - [Configuration and rules](#configuration-and-rules): [`config/set`](#configset), [`rules/set`](#rulesset), [rule commands](#rule-commands)
 - [Extension data](#extension-data): [`extension/set`](#extensionset), [`extension/remove`](#extensionremove)
+- [History](#history): [`history/checkpoint`](#historycheckpoint)
 - [Custom commands](#custom-commands)
 
 ## The update protocol
@@ -30,7 +31,7 @@ update(state, command, extensions?, options?) → { ok, outcome, state, events, 
 batch(state, commands, extensions?, options?) → the same, all or nothing, plus { steps } / { failed, steps }
 reduce(state, command, extensions?) → state          // update(...).state
 replay(state, commands, extensions?, options?) → state // migrate(state) (and, with options.extensionData, prepare registered extension data), then reduce each command
-COMMANDS                                              // frozen array of the 69 built-in command types
+COMMANDS                                              // frozen array of the 70 built-in command types
 ```
 
 - `ok`, `outcome`, `edits`, `reason`, `category`, `change`: the result contract, see [Results](./manager.md#results-ok-outcome-edits-change). `outcome` is `applied`, `adjusted`, `unchanged` or `rejected`. A result whose state equals the input (deep) is `unchanged` and returns the input reference. `options.context` adds the `change` summary.
@@ -43,7 +44,7 @@ COMMANDS                                              // frozen array of the 69 
 
 `batch(state, commands, extensions?, options?)` applies the commands in order against the staged state. If one is rejected the original state comes back with no effects and `failed: { index, command, reason, category }` (later commands do not run); on success the events are concatenated, effects de-duplicated (one `render`) and `steps` lists what each command did.
 
-`COMMANDS` is `Object.keys` of the built-in handler table, 69 entries, in the order the sections below follow.
+`COMMANDS` is `Object.keys` of the built-in handler table, 70 entries, in the order the sections below follow.
 
 ## Shared behaviour
 
@@ -898,6 +899,20 @@ Drops the namespace's envelope (value and version). Removing a namespace that ha
 - **Events:** `extension/changed { namespace }`.
 - **Effects:** none.
 - **Rejections:** `invalid-namespace`.
+
+## History
+
+### `history/checkpoint`
+
+```js
+{ type: "history/checkpoint", label?, gesture? }
+```
+
+An explicit undo step that changes nothing else, for a host that keeps its own undo action for something window-algebra does not hold (a content edit, an agent step). Every other command that changes nothing is `unchanged` and leaves no step; this one never is: the result is `applied`, and its `state` is a new object with the same content (a shallow copy), so the manager records one step. `label` is a non-blank string of at most 128 characters, the same rule as a transaction `name` (the step's `undoLabel` / `redoLabel`; without it the [catalog](./palette.md) title, "Checkpoint", is used). It is an ordinary command: logged, replayed (a replay lands on an equal state), batched, and subject to `history: false`, `history.ignore` (`"history/checkpoint"`, `"history/*"` or a predicate) and gesture coalescing (a checkpoint carrying the open gesture's token joins that gesture's step). Undoing the step returns the state as it was before (equal content). See [the pattern for hosts](./manager.md#hosts-that-record-their-own-undo-steps).
+
+- **Events:** `history/checkpointed { label? }`.
+- **Effects:** none.
+- **Rejections:** `invalid-label` (`category` invalid; `detail: { labelType, length? }`, never the value itself, which may not be printable).
 
 ## Custom commands
 

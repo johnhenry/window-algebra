@@ -21,7 +21,7 @@ import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, fin
 import { reconcilePolicies, claimsOf } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
-import { finish, reject, edit } from "./outcome.mjs";
+import { finish, reject, edit, FORCE } from "./outcome.mjs";
 import { validIntent } from "./gesture.mjs";
 import { validNamespace, snapshotJSON, limitProblem, createExtensionData, errorFor } from "./extension-data.mjs";
 import { same } from "./diff.mjs";
@@ -1454,6 +1454,20 @@ const handlers = {
   },
 
   ...dropHandlers(),
+
+  /**
+   * An explicit undo step that changes nothing else. The result is a new (shallow-copied) state object with the same
+   * content: that identity change is what makes it `applied`, so the manager records a step and notifies, where every other
+   * command that changes nothing is `unchanged` and leaves no step. `label` (a non-blank string of at most 128 characters) is read by `undoLabel`.
+   */
+  "history/checkpoint"(state, command) {
+    const { label } = command;
+    // Like a transaction name: a non-blank string of at most 128 characters. The detail never echoes the value (it may not stringify).
+    if (label !== undefined && (typeof label !== "string" || !label.trim() || label.length > 128)) {
+      return refused(state, command, "invalid-label", { labelType: typeof label, ...(typeof label === "string" ? { length: label.length } : {}) });
+    }
+    return { ...result({ ...state }, [{ type: "history/checkpointed", ...(label === undefined ? {} : { label }) }]), [FORCE]: true };
+  },
 };
 
 function isPlainObject(value) {

@@ -32,6 +32,14 @@ export const failureCategory = (reason, explicit) => {
   return "conflict";
 };
 
+/**
+ * Marks a handler result (`out[FORCE] = true`) that must keep its new state object though it equals the old one:
+ * only the built-in `history/checkpoint` handler sets it. Module-private (not exported from the package), so an
+ * extension handler cannot ask for a step this way. `forcedResults` remembers the finished results (for `batch`).
+ */
+export const FORCE = Symbol("window-algebra.force");
+export const forcedResults = new WeakSet();
+
 export const isRejection = (event) => event?.type === "command/rejected";
 
 /** Keep the last effect of each type (one render, the final focus). Used inside one command. */
@@ -120,7 +128,8 @@ export const reject = (state, command, reason, options, extra = {}) => {
 /**
  * Turn a handler's raw `{ state, events, effects, edits? }` into a result: a `command/rejected` event makes it
  * rejected (state untouched, no effects), an equal state is returned as the same reference, and an edit whose
- * accepted value differs from the request makes it `adjusted`.
+ * accepted value differs from the request makes it `adjusted`. A built-in handler result marked with `FORCE` keeps its new
+ * state object even when it equals the old one (only `history/checkpoint` does).
  */
 export const finish = (before, command, out, options) => {
   const events = out.events ?? [];
@@ -130,10 +139,12 @@ export const finish = (before, command, out, options) => {
     result = { ok: false, outcome: "rejected", state: before, events, effects: [], reason: rejection.reason, category: failureCategory(rejection.reason, rejection.category) };
     if (rejection.detail !== undefined) result.detail = rejection.detail;
   } else {
-    const state = out.state === before || same(before, out.state) ? before : out.state;
+    // `FORCE` (a history checkpoint) keeps its new state object though it equals the old one: that identity is the step.
+    const state = out.state === before || (out[FORCE] !== true && same(before, out.state)) ? before : out.state;
     const edits = out.edits ?? [];
     const outcome = edits.some(isAdjusted) ? "adjusted" : state === before ? "unchanged" : "applied";
     result = { ok: true, outcome, state, events, effects: dedupeEffects(out.effects ?? []), edits };
+    if (out[FORCE] === true && state !== before) forcedResults.add(result);
   }
   // The geometry policy pipeline reports which policies applied and which were suppressed (see `policies.mjs`).
   if (out.policies !== undefined) result.policies = out.policies;

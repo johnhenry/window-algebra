@@ -1323,6 +1323,11 @@ export interface WindowManager<C extends { type: string } = never> {
   setData(id: WindowTarget, data: JSONValue | undefined, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
   /** Store plain JSON under a namespace of the extension-data slot (validated against its registration, when there is one). One undo step; also on the staged manager of a transaction. */
   setExtensionData(namespace: string, value: JSONValue, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  /**
+   * Record one undo step that changes nothing else (`history/checkpoint`), for a host that keeps its own undo action
+   * for it. `label` shows in `undoLabel`/`redoLabel` (non-blank, at most 128 characters; without it "Checkpoint").
+   */
+  checkpoint(label?: string, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
   /** Drop a namespace's data. */
   removeExtensionData(namespace: string, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
   /** A namespace's value (`undefined` when there is none), or with no argument `{ [namespace]: value }`. A frozen deep copy, never the live state. */

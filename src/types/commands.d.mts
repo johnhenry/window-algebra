@@ -474,6 +474,15 @@ export interface ExtensionRemove extends CommandMeta {
   namespace: string;
 }
 
+/**
+ * One undo step that changes nothing else (for a host that records its own undo actions). Never `unchanged`: the
+ * state is a new object with equal content. `label` (a non-empty string) is the step's `undoLabel`/`redoLabel`.
+ */
+export interface HistoryCheckpoint extends CommandMeta {
+  type: "history/checkpoint";
+  label?: string;
+}
+
 /** `config/set` takes the patch as the command's own fields. */
 export interface ConfigSet extends CommandMeta, ConfigPatch {
   type: "config/set";
@@ -587,6 +596,7 @@ export type Command =
   | LayoutToggle
   | ExtensionSet
   | ExtensionRemove
+  | HistoryCheckpoint
   | ConfigSet
   | RulesSet
   | RuleAdd

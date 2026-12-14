@@ -129,6 +129,7 @@ Each is a thin `dispatch` of one command, and returns what `dispatch` returns. E
 | `resizeSplit(path, { delta } \| { weights }, options?)` | `layout/resize-split` (`options`: `workspace`, `index`) |
 | `toggleLayout(a?, b?, workspace?)` | `layout/toggle` |
 | `setRules(rules)` | `rules/set` |
+| `checkpoint(label?, meta?)` | `history/checkpoint` (`meta` takes `gesture`, `immediate`, `history`); see [hosts that record their own undo steps](#hosts-that-record-their-own-undo-steps) |
 | `setData(id, data, meta?)` | `window/set-data` (`data: undefined` clears it) |
 | `setExtensionData(namespace, value, meta?)` | `extension/set` (validated against its [registration](./extensions.md#registration), if any) |
 | `removeExtensionData(namespace, meta?)` | `extension/remove` |
@@ -363,14 +364,49 @@ It uses the renderer's `measure()` first (`{ output }` reads that output's rende
 | --- | --- |
 | `undo(options?)`, `redo(options?)` | Step through history (requires the `history` option) and return the new state. When the state changes they render and notify `history/changed`, followed by `window/focused`/`window/blurred` (and a `focus` effect) if the restored state has a different focused window, so keyboard focus follows. |
 | `canUndo`, `canRedo` (getters) | Whether a step is available. |
-| `undoLabel`, `redoLabel` (getters) | The name of the step `undo()`/`redo()` would take: a transaction's `name`, else the [command catalog](./palette.md) title (several commands: the first title and `(+n more)`), else the command type; `"Load state"` for a `load()`; `null` when there is no step. Ignored commands never become the label. |
+| `undoLabel`, `redoLabel` (getters) | The name of the step `undo()`/`redo()` would take: a transaction's `name`, a checkpoint's `label`, else the [command catalog](./palette.md) title (several commands: the first title and `(+n more)`), else the command type; `"Load state"` for a `load()`; `null` when there is no step. Ignored commands never become the label. |
 | `canUndoWhere(where)`, `canRedoWhere(where)` | Whether an undo (redo) step exists whose commands satisfy `where`; see [Undoing only some steps](#undoing-only-some-steps). |
 | `log` (getter) | The commands applied since `origin`, excluding undone ones. A gesture contributes its coalesced commands. Ignored commands (`history.ignore`, `history: false`) are included. |
 | `origin` (getter) | The state `log` replays from: the initial state, or the last successfully `load()`ed one. |
 
 The invariant: `replay(wm.origin, wm.log)` deep-equals `wm.getState()`, through undo, redo, gestures and loads. Without the `history` option there is no undo, but the log is still kept.
 
-Only commands that change state are recorded: a rejected or `unchanged` command leaves history, the log and subscribers alone. A transaction is one step (see [Transactions](#transactions-and-simulation)); `simulate(command, options)` is a `TypeError` (the second argument is a state); undo and redo move over it whole, `undo({ where })` matches on any of its commands, and a new step clears redo (and `redoLabel`). History traversal is by whole steps: a step is never partly undone. History entries are whole states (`createHistory`/`record`/`undo`/`redo` are also exported for use with any reducer; see below). The default limit is 100 steps.
+Only commands that change state are recorded: a rejected or `unchanged` command leaves history, the log and subscribers alone (the one exception is [`history/checkpoint`](#hosts-that-record-their-own-undo-steps), which is never `unchanged`). A transaction is one step (see [Transactions](#transactions-and-simulation)); `simulate(command, options)` is a `TypeError` (the second argument is a state); undo and redo move over it whole, `undo({ where })` matches on any of its commands, and a new step clears redo (and `redoLabel`). History traversal is by whole steps: a step is never partly undone. History entries are whole states (`createHistory`/`record`/`undo`/`redo` are also exported for use with any reducer; see below). The default limit is 100 steps.
+
+### Hosts that record their own undo steps
+
+A host often has changes that window-algebra does not hold (a text edit, an agent step) but wants on the same undo stack as the layout. Since 0.2.0 a command that changes nothing is `unchanged` and leaves no step, so such a host cannot borrow one. `wm.checkpoint(label?, meta?)` (the command `history/checkpoint { label?, gesture? }`) records exactly **one undo step with no change to the state** (the state is a new object with equal content, so it is never `unchanged`); the step is logged, replays to an equal state, and shows `label` in `undoLabel` / `redoLabel` (without one, the catalog title "Checkpoint"). It also works on the staged manager inside `transaction` and `simulate` (`tx.checkpoint("note")`), where it is part of the transaction's single step.
+
+```js
+const wm = createWindowManager({ history: true });
+const external = [];                                    // the host's own undo actions, one per checkpoint
+
+const edit = (label, apply, revert) => {
+  apply();
+  wm.checkpoint(label);                                  // one undo step for what the host just did
+  external.push({ revert, redo: apply });
+};
+
+// Mirror the manager's history onto the host's own actions: undo and redo
+// notify `history/changed`, and a checkpoint announces itself as `history/checkpointed`.
+wm.subscribe((state, events, command) => {
+  for (const event of events) {
+    if (event.type === "history/checkpointed") { /* a step was recorded; command.label is its name */ }
+    if (event.type === "history/changed") { /* run the matching host action: compare wm.undoLabel / wm.redoLabel */ }
+  }
+});
+```
+
+What it does and does not do:
+
+- Undoing the step restores the state before it (equal content); window-algebra never runs the host's action. The host attaches its own by listening: a `subscribe` listener sees `history/checkpointed` (with the dispatched command as its third argument) when the step is recorded and `history/changed` after an undo or redo, and `wm.log` holds the `history/checkpoint` command, so the host can match its action to the step by `label`, by a token in a gesture, or by counting checkpoints in the log.
+- `history: false` on the command (`wm.checkpoint(label, { history: false })`) and `history.ignore` (`"history/checkpoint"`, `"history/*"`, a predicate) apply as for any command: it is logged and applied but is not a step. `history: true` on the command wins over `ignore`.
+- A checkpoint carrying the token of the open `gesture` coalesces into that gesture's step (several checkpoints in a row with one token are one step). A gesture step holding other commands is labelled by its commands as usual.
+- With `history` off there is no step to record; the checkpoint is still applied, logged and announced.
+- `label`, if given, must be a non-blank string of at most 128 characters, like a transaction `name` (`invalid-label`).
+- **Inside a gesture** the step is named by all its commands: a checkpoint followed by a move under one token reads "Drag note (+1 more)" (the first command's name decides which comes first), a move followed by the checkpoint reads "Move window (+1 more)".
+- **Sync is per tab.** With `attachSync` a checkpoint reaches peers as an equal state, which a follower adopts without recording a step (a snapshot from a peer is not a command of its own history); each tab's checkpoints, undo stack and host actions are local to it. `attachPopouts` ignores it.
+- **A palette or UI that mirrors steps** can hide it: `paletteEntries(state, { exclude: ["history/checkpoint"] })` (or `createPalette({ exclude })`), since it is a command for hosts to send, not for people to pick.
 
 ### Keeping commands out of undo
 

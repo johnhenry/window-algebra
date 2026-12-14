@@ -6,7 +6,7 @@
  */
 import { update } from "./update.mjs";
 import { same } from "./diff.mjs";
-import { mergeEffects, isRejection, summarize } from "./outcome.mjs";
+import { mergeEffects, isRejection, summarize, forcedResults } from "./outcome.mjs";
 
 /**
  * A staged run over `base`. `run(state, command)` returns one finished result (`finish`/`reject`); `apply`
@@ -54,7 +54,8 @@ export const createStaging = (base, run, options = {}) => {
         const events = entries[failed.index].result.events.filter(isRejection);
         result = { ok: false, outcome: "rejected", state: base, events, effects: [], reason: failed.reason, category: failed.category, ...(failed.detail === undefined ? {} : { detail: failed.detail }), failed, steps };
       } else {
-        const state = current === base || same(base, current) ? base : current;
+        // A history checkpoint keeps its new state object though it equals the old one (see `finish`).
+        const state = current === base || (!entries.some((entry) => forcedResults.has(entry.result)) && same(base, current)) ? base : current;
         const edits = entries.flatMap((entry) => entry.result.edits);
         const outcome = steps.some((step) => step.outcome === "adjusted") ? "adjusted" : state === base ? "unchanged" : "applied";
         result = {
