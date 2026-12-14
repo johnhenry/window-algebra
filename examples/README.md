@@ -13,12 +13,13 @@ Two kinds of example live in this repository.
 | [`04-saved-state-migrates-and-newer-state-is-refused.mjs`](./04-saved-state-migrates-and-newer-state-is-refused.mjs) | `serialize()`/`load()` round-trips exactly. An unversioned (version 0) state migrates through `0 → 1 → 2`: drag settings, the urgent list and a single default output are backfilled, and the result works with `update`. A state from a newer build is refused (`future-version`), as is invalid JSON; `wm.load()` then fires `state/load-rejected` and keeps its current state. |
 | [`05-rules-scratchpad-urgency-and-outputs-are-pure-policy.mjs`](./05-rules-scratchpad-urgency-and-outputs-are-pure-policy.mjs) | Policy is decided in the pure core. Window rules fill in fields at `window/create`, and the caller's explicit fields win. Malformed rules are rejected. The scratchpad hides a window and brings it back floating and centered. `focus/urgent` crosses workspaces and clears the hint. Focusing a window behind a modal is redirected to the modal. Two outputs each derive their own workspace, and an output cannot give away its last workspace. |
 | [`06-popup-snap-and-size-hint-math-needs-no-dom.mjs`](./06-popup-snap-and-size-hint-math-needs-no-dom.mjs) | `positionPopup` flips a menu above an anchor near the bottom edge only when `flip` allows that axis; `slide` and `resize` move it back into the stage or shrink it to fit. Snap zones resolve to halves and quarters, magnetism pulls an edge within 8 px onto a neighbour, and terminal-style size increments round 650×390 to 81×24 cells. Resizing a 16:9 window from its east edge adjusts the height. |
+| [`07-grid-snapping-and-stage-bounds-compose-deterministically.mjs`](./07-grid-snapping-and-stage-bounds-compose-deterministically.mjs) | Geometry policies: a grid preference, a stage-bounds requirement that wins over it, and a linked window edited atomically; dry run equals commit, `bypass` skips preferences only, a gesture with intent is one undo step and replays. |
 
 ## Running
 
 ```sh
 npm run examples      # run all in sequence
-npm run example:01    # run one
+npm run example:01    # run one (01 to 07)
 node examples/01-state-derives-a-tree-that-compiles-to-css.mjs
 ```
 

@@ -35,9 +35,11 @@
  */
 import { createDrag, updateDrag, createResize, updateResize } from "../interaction/drag.mjs";
 import { dropTargetAt, zoneRect } from "../interaction/drop.mjs";
-import { snapZoneAt, snapZoneRect, magnetize, magnetizeResize } from "../interaction/snap.mjs";
+import { snapZoneAt, snapZoneRect } from "../interaction/snap.mjs";
+import { trackGesture, noteResult, restoreOf } from "./gesture-restore.mjs";
 import { isBlocked, isVisible, inTiledBase, outputActiveWorkspace, boundsOf } from "../state/queries.mjs";
 import { update } from "../state/update.mjs";
+import { createGestureIntent } from "../state/gesture.mjs";
 import { DROPS, dragMode, isDroppable, tiledOrder } from "../state/drops.mjs";
 import { derive, presentationContext } from "../state/derive.mjs";
 import { compile, SPLITTER_SIZE } from "../css/compile.mjs";
@@ -385,6 +387,30 @@ export const attachInput = (options) => {
   /** 1 in a left-to-right stage, -1 in a right-to-left one: the sign of a horizontal "forward". */
   const flow = () => (isRtlNow() ? -1 : 1);
 
+  /** Where a pointer gesture came from: a finger, a pen, or (anything else) a mouse. */
+  const sourceOf = (event) => (event?.pointerType === "touch" || event?.pointerType === "pen" ? event.pointerType : "mouse");
+  /**
+   * The gesture intent of a floating move or resize session (`docs/api/manager.md`, "Gesture intent"): the stable
+   * gesture id (its history token), what is being done and with which edge, the placement it started from, and the
+   * phase. It travels on the ordinary geometry commands; the phases are never commands of their own.
+   */
+  const gestureIntent = (session, phase, kind) =>
+    createGestureIntent({
+      id: session.token,
+      kind: kind ?? (session.kind === "resize" ? "resize" : "move"),
+      phase,
+      edge: session.kind === "resize" ? session.op.edge : undefined,
+      origin: session.start,
+      source: session.source,
+      direction: isRtlNow() ? "rtl" : "ltr",
+    });
+  const pickNumbers = (source, fields) => Object.fromEntries(fields.filter((field) => Number.isFinite(source?.[field])).map((field) => [field, source[field]]));
+  /** A window's current geometry as the numeric fields of a move or resize command. */
+  const geometryOf = (id, fields) => {
+    const placement = getState().windows[id]?.placement ?? {};
+    return Object.fromEntries(fields.filter((field) => Number.isFinite(placement[field])).map((field) => [field, placement[field]]));
+  };
+
   /**
    * Effective `config.snap`, defaulting fields a state saved before this feature omits. Its `threshold` and `magnet`
    * are screen pixels: on a zoomed stage (`coordinates`) they are converted to stage units, so they feel the same at
@@ -412,6 +438,23 @@ export const attachInput = (options) => {
       if (r) rects.push(r);
     }
     return rects;
+  };
+
+  /**
+   * The `magnet` field of a floating move or resize: the distance (stage units) and the edges of everything it can
+   * attract to, in the window's own coordinates. Present only when `config.snap.magnet` is on; the geometry pipeline's
+   * built-in `magnet` preference does the snapping.
+   */
+  const magnetOf = (state, session) => {
+    const snapCfg = snapConfigOf(state);
+    if (!(snapCfg.magnet > 0)) return {};
+    return { magnet: { distance: snapCfg.magnet, targets: otherRects(state, session.id, session.geometry).map(mirrorRect) } };
+  };
+  /** Dispatch a floating gesture's command, remembering which windows a policy moved along with it. */
+  const gestureDispatch = (session, command) => {
+    const out = dispatch(command);
+    noteResult(session.track, out);
+    return out;
   };
 
   /** The workspace target under the pointer, anywhere on the page. */
@@ -871,7 +914,7 @@ export const attachInput = (options) => {
     if (intent.type === "detach") return [intent.command];
     if (intent.type === "snap") {
       const rect = mirrorRect(snapZoneRect(stageRect(), intent.zone));
-      return [{ type: "window/resize", id: session.id, x: rect.x, y: rect.y, width: rect.width, height: rect.height }];
+      return [{ type: "window/resize", id: session.id, x: rect.x, y: rect.y, width: rect.width, height: rect.height, intent: gestureIntent(session, "commit", "snap") }];
     }
     const { id, target, zone } = intent.drop;
     const command = { type: "window/drop", id, target, zone };
@@ -1010,27 +1053,72 @@ export const attachInput = (options) => {
 
   // ------------------------------------------------------------ floating gestures
 
+  /**
+   * The command that puts a floating gesture's window back where it began, together with every window a policy moved
+   * along with it (`restore`): one command, so one log entry and one replay, never a partial undo. `phase` is `cancel`
+   * (the user cancelled, or a commit was refused) or `restore` (the window left for another workspace).
+   */
+  const putBackCommand = (session, phase = "cancel") => {
+    const all = ["x", "y", "width", "height"];
+    const restore = restoreOf(session.track, getState());
+    const geometry = session.kind === "resize" ? { type: "window/resize", id: session.id, ...geometryOf(session.id, all), ...pickNumbers(session.start, all) } : { type: "window/move", id: session.id, x: session.start.x, y: session.start.y };
+    return { ...geometry, gesture: session.token, intent: gestureIntent(session, phase), ...(restore ? { restore } : {}) };
+  };
+  /** Send a gesture's commit; a commit the manager refuses (a requirement, a policy) puts everything back as a cancel. */
+  const sendCommit = (session, command) => {
+    const out = send(command);
+    if (out && out.ok === false) {
+      send(putBackCommand(session, "cancel"));
+      return false;
+    }
+    return true;
+  };
+
   const endGesture = (commit) => {
     const session = gesture;
     gesture = null;
     syncWatch();
-    if (!session || session.kind !== "floating") return;
+    if (!session) return;
+    // The window may have closed mid-gesture: nothing to commit or put back.
+    if (!getState().windows[session.id]) return void (session.kind === "floating" && listenKeys(false));
+    if (session.kind === "resize") {
+      // A grip that never moved is a click: nothing to commit or put back.
+      if (!session.moved) return;
+      listenKeys(false);
+      const all = ["x", "y", "width", "height"];
+      if (commit) {
+        // The commit phase lets a policy settle the final geometry (snap on release); it changes nothing otherwise.
+        sendCommit(session, { type: "window/resize", id: session.id, ...geometryOf(session.id, all), gesture: session.token, intent: gestureIntent(session, "commit") });
+      } else {
+        send(putBackCommand(session));
+        say("Resize cancelled.");
+      }
+      return;
+    }
+    if (session.kind !== "floating") return;
     listenKeys(false);
-    const intent = commit ? session.intent : null;
-    const commands = intent ? commandsFor(session) : [];
-    endVisuals(session, Boolean(intent));
+    const drop = commit ? session.intent : null;
+    const commands = drop ? commandsFor(session) : [];
+    endVisuals(session, Boolean(drop));
     if (!commit) {
       // Escape or pointercancel: put the window back, within the same gesture (one undo step).
-      if (session.moved) send({ type: "window/move", id: session.id, x: session.start.x, y: session.start.y, gesture: session.token });
+      if (session.moved) send(putBackCommand(session));
       say("Drag cancelled.");
       return;
     }
-    if (!intent) return;
-    // Across workspaces the window keeps its place; into the layout it keeps its floating size.
-    if (intent.type === "workspace") {
-      send({ type: "window/move", id: session.id, x: session.start.x, y: session.start.y, gesture: session.token });
+    if (!drop) {
+      if (session.moved) sendCommit(session, { type: "window/move", id: session.id, ...geometryOf(session.id, ["x", "y"]), gesture: session.token, intent: gestureIntent(session, "commit") });
+      return;
     }
-    for (const command of commands) send({ ...command, gesture: session.token });
+    // Across workspaces the window keeps its place; into the layout it keeps its floating size.
+    if (drop.type === "workspace") send(putBackCommand(session, "restore"));
+    for (const command of commands) {
+      // A refused snap or drop leaves the window where the last move put it: put it back, companions included.
+      if (send({ ...command, gesture: session.token })?.ok === false) {
+        send(putBackCommand(session));
+        break;
+      }
+    }
   };
 
   // ------------------------------------------------------------ pointer stream
@@ -1110,7 +1198,10 @@ export const attachInput = (options) => {
           token: gestureToken(),
           op: createDrag({ origin, bounds: mirrorRect(win.placement) }),
           start: { ...win.placement },
+          source: sourceOf(event),
           pointerId: event.pointerId,
+          track: trackGesture(state, id),
+          captureEl: handle,
           intent: null,
           key: undefined,
           visuals: null,
@@ -1121,7 +1212,11 @@ export const attachInput = (options) => {
           id,
           token: gestureToken(),
           op: createResize({ origin, bounds: mirrorRect(win.placement), edge: kind.slice(7), constraints: win.constraints }),
+          start: { ...win.placement },
+          source: sourceOf(event),
           pointerId: event.pointerId,
+          track: trackGesture(state, id),
+          captureEl: handle,
         };
       } else {
         return;
@@ -1166,11 +1261,10 @@ export const attachInput = (options) => {
         const state = getState();
         const win = state.windows[gesture.id];
         const raw = updateDrag(gesture.op, pointer, { snap });
-        const snapCfg = snapConfigOf(state);
         const moved = { ...raw, width: win?.placement.width ?? 0, height: win?.placement.height ?? 0 };
-        const magnetized = snapCfg.magnet > 0 ? magnetize(moved, otherRects(state, gesture.id, gesture.geometry), snapCfg) : moved;
-        const placed = mirrorRect(magnetized); // physical -> the window's own (inline-start) x
-        dispatch({ type: "window/move", id: gesture.id, x: placed.x, y: placed.y, gesture: gesture.token });
+        const placed = mirrorRect(moved); // physical -> the window's own (inline-start) x
+        // The edge magnet is a built-in preference of the geometry pipeline: it gets the targets, and is weighed with the host's policies.
+        gestureDispatch(gesture, { type: "window/move", id: gesture.id, x: placed.x, y: placed.y, ...magnetOf(state, gesture), gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
         if (!gesture.moved) {
           gesture.moved = true;
           listenKeys(true);
@@ -1180,9 +1274,12 @@ export const attachInput = (options) => {
         const state = getState();
         gesture.geometry ??= measureViews();
         const raw = updateResize(gesture.op, pointer);
-        const snapCfg = snapConfigOf(state);
-        const resized = mirrorRect(snapCfg.magnet > 0 ? magnetizeResize(raw, otherRects(state, gesture.id, gesture.geometry), gesture.op.edge, snapCfg) : raw);
-        dispatch({ type: "window/resize", id: gesture.id, ...resized, gesture: gesture.token });
+        const resized = mirrorRect(raw);
+        gestureDispatch(gesture, { type: "window/resize", id: gesture.id, ...resized, ...magnetOf(state, gesture), gesture: gesture.token, intent: gestureIntent(gesture, gesture.moved ? "update" : "start") });
+        if (!gesture.moved) {
+          gesture.moved = true;
+          listenKeys(true);
+        }
       }
       return;
     }
@@ -1214,6 +1311,17 @@ export const attachInput = (options) => {
     if (drag && (event?.pointerId === undefined || event.pointerId === drag.pointerId)) endDrag(true);
   };
 
+  /**
+   * The browser took the pointer away from the element that captured it (the element was removed, the page lost
+   * focus, another capture started) while the gesture is still going: the pointer is lost, so the gesture is
+   * cancelled. Ours is the capture on the handle (a floating gesture) or on the root (a tiled or tab drag); the
+   * event also fires when we release it ourselves after `pointerup`, by which time the gesture is already over.
+   */
+  const onLostPointerCapture = (event) => {
+    if (gesture && event?.target === gesture.captureEl && (event.pointerId === undefined || event.pointerId === gesture.pointerId)) endGesture(false);
+    else if (drag && event?.target === root && (event.pointerId === undefined || event.pointerId === drag.pointerId)) endDrag(false);
+  };
+
   const onPointerCancel = (event) => {
     if (event) touchGestures?.up(event, true);
     clearPending();
@@ -1229,7 +1337,7 @@ export const attachInput = (options) => {
       endSplitter(false);
       return;
     }
-    const session = drag ?? (gesture?.kind === "floating" ? gesture : null);
+    const session = drag ?? gesture;
     if (!session) return;
     if (event.key === "Escape" && event.type !== "keyup") {
       event.preventDefault?.();
@@ -1384,15 +1492,19 @@ export const attachInput = (options) => {
     // Arrow keys mean screen directions, so in RTL a physical "right" is the window's x getting smaller, and its
     // width (which grows toward the left, away from the fixed inline-start edge) getting smaller too.
     const dx = dir[0] * flow();
+    // Each key press is its own one-step gesture (its own id, phase "commit"): there is no pointer drag to follow.
+    const keyed = (kind, edge) => ({ intent: createGestureIntent({ id: gestureToken(), kind, phase: "commit", edge, origin: placement, source: "keyboard", direction: isRtlNow() ? "rtl" : "ltr" }) });
     if (event.ctrlKey) {
+      // The edge that moves is the physical one: east (west under rtl) for the horizontal arrows, south for the vertical.
       send({
         type: "window/resize",
         id,
         width: Math.max(0, num(placement.width, rect?.width) + dx * floatStep),
         height: Math.max(0, num(placement.height, rect?.height) + dir[1] * floatStep),
+        ...keyed("resize", dir[0] ? (isRtlNow() ? "w" : "e") : "s"),
       });
     } else {
-      send({ type: "window/move", id, x: num(placement.x, rect?.x) + dx * floatStep, y: num(placement.y, rect?.y) + dir[1] * floatStep });
+      send({ type: "window/move", id, x: num(placement.x, rect?.x) + dx * floatStep, y: num(placement.y, rect?.y) + dir[1] * floatStep, ...keyed("move") });
     }
     return true;
   };
@@ -1518,6 +1630,7 @@ export const attachInput = (options) => {
     pointermove: onPointerMove,
     pointerup: onPointerUp,
     pointercancel: onPointerCancel,
+    lostpointercapture: onLostPointerCapture,
     click: onClick,
     dblclick: onDblClick,
     focusin: onFocusIn,

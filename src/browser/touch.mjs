@@ -22,6 +22,8 @@
  *   context           windows: `-webkit-touch-callout: none` (no native long-press menu)
  */
 import { createPinch, updatePinch, swipeOf } from "../interaction/pinch.mjs";
+import { createGestureIntent } from "../state/gesture.mjs";
+import { trackGesture, noteResult, restoreOf } from "./gesture-restore.mjs";
 
 /** Elements that handle their own pointer input (kept in step with `INTERACTIVE` in input.mjs). */
 const INTERACTIVE = "[data-wm-command], button, a, input, select, textarea, label, [contenteditable]";
@@ -110,6 +112,9 @@ export const createTouchGestures = (ctx) => {
 
   // ------------------------------------------------------------ pinch / two-finger swipe
 
+  /** A pinch's gesture intent: two touch pointers, the placement it began from, and `edge: "pinch"` (no single grabbed edge). */
+  const pinchIntent = (session, phase) => createGestureIntent({ id: session.token, kind: "resize", phase, edge: "pinch", origin: session.start, source: "touch", direction: direction() === -1 ? "rtl" : "ltr" });
+
   const pair = () => [...pointers.values()].slice(0, 2);
 
   const startMulti = () => {
@@ -124,6 +129,8 @@ export const createTouchGestures = (ctx) => {
           id,
           token: token(),
           start: rect,
+          moved: false,
+          track: trackGesture(state, id),
           // Pinch runs on screen coordinates; `rect` (the window's own x) is what a cancel restores.
           op: createPinch({ points: [a, b], bounds: mirror(rect), constraints: state.windows[id]?.constraints }),
         };
@@ -142,7 +149,18 @@ export const createTouchGestures = (ctx) => {
     multi = null;
     if (!session) return;
     if (session.kind === "pinch") {
-      if (cancelled) dispatch({ type: "window/resize", id: session.id, ...session.start, gesture: session.token });
+      // A pinch that never changed the window leaves nothing to commit or put back.
+      if (!session.moved || !getState().windows[session.id]) return;
+      const state = getState();
+      const placed = state.windows[session.id].placement;
+      const geometry = Object.fromEntries(["x", "y", "width", "height"].filter((field) => Number.isFinite(placed[field])).map((field) => [field, placed[field]]));
+      const putBack = () => {
+        const restore = restoreOf(session.track, getState());
+        dispatch({ type: "window/resize", id: session.id, ...session.start, gesture: session.token, intent: pinchIntent(session, "cancel"), ...(restore ? { restore } : {}) });
+      };
+      if (cancelled) putBack();
+      // The commit phase lets a policy settle the final geometry; a commit the manager refuses puts everything back.
+      else if (dispatch({ type: "window/resize", id: session.id, ...geometry, gesture: session.token, intent: pinchIntent(session, "commit") })?.ok === false) putBack();
       return;
     }
     if (cancelled) return;
@@ -263,7 +281,9 @@ export const createTouchGestures = (ctx) => {
     if (!multi) return false;
     if (multi.kind === "pinch" && pointers.size >= 2) {
       const rect = mirror(updatePinch(multi.op, pair()));
-      dispatch({ type: "window/resize", id: multi.id, ...rect, gesture: multi.token });
+      const phase = multi.moved ? "update" : "start";
+      multi.moved = true;
+      noteResult(multi.track, dispatch({ type: "window/resize", id: multi.id, ...rect, gesture: multi.token, intent: pinchIntent(multi, phase) }));
     } else if (multi.kind === "swipe" && pointers.size >= 2) {
       const [a, b] = pair();
       multi.c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };

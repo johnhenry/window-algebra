@@ -160,6 +160,15 @@
           <pre class="code" id="anchor-style" tabindex="0" role="region" aria-label="Compiled anchor style"></pre>
         </section>
         <section>
+          <h2>Geometry policies <span class="spacer"></span><span class="chip" id="policy-chip"></span></h2>
+          <div class="row">
+            <label class="inline"><input type="checkbox" id="pol-grid" /> prefer a 20 px grid</label>
+            <label class="inline"><input type="checkbox" id="pol-bounds" /> require stage bounds</label>
+          </div>
+          <div class="note">Drag or resize a floating window (the notes window floats). The grid is a <em>preference</em> and says no to nothing; the bounds are a <em>requirement</em> that also wins over the grid. The last gesture phase, the grabbed edge and which policies shaped the result are shown below (<code>createWindowManager({ policies })</code>, <code>GestureIntent</code>).</div>
+          <pre class="code" id="policy-report" tabindex="0" role="region" aria-label="Last geometry policy report"></pre>
+        </section>
+        <section>
           <h2>Geometry & input primitives</h2>
           <div class="row">
             <button class="btn small" id="sim-drag" title="createDrag/updateDrag along a synthetic path">Simulate drag</button>
@@ -214,7 +223,27 @@
         renderer = createDomRenderer({ root, surfaceFor: surfaces, anchorFallback });
       };
       makeRenderer(undefined);
+      // Geometry policies (#19): a grid preference and a stage-bounds requirement, each switched by a checkbox.
+      const policyOn = (id) => document.querySelector(id)?.checked === true;
+      const policies = [
+        {
+          name: "grid-20",
+          kind: "preference",
+          applies: () => policyOn("#pol-grid"),
+          prefer: (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.round(v / 20) * 20])),
+        },
+        {
+          name: "stage-bounds",
+          kind: "requirement",
+          applies: () => policyOn("#pol-bounds"),
+          constrain: (r) => {
+            const stage = root.getBoundingClientRect();
+            return { x: Math.min(Math.max(r.x, 0), Math.max(0, stage.width - r.width)), y: Math.min(Math.max(r.y, 0), Math.max(0, stage.height - r.height)) };
+          },
+        },
+      ];
       const wm = createWindowManager({
+        policies,
         state: createState({ layout: { type: "master-stack", ratio: 0.5 }, config: { gap: 8, inset: 8 } }),
         renderer: { commit: (tree) => (commits++, renderer.commit(tree)), measure: () => renderer.measure() },
         schedule: createFrameScheduler(),
@@ -358,7 +387,14 @@
       target.onchange = fillFields;
       fillTargets();
       fillFields();
-      wm.subscribe((state, events) => {
+      wm.subscribe((state, events, command) => {
+        const intent = command?.intent;
+        if (intent) {
+          // The report of the last geometry command: its intent, and what each policy did (simulate = same pure result).
+          const report = wm.simulate({ ...command, intent: { ...intent, phase: "commit" } }, undefined).policies;
+          $("#policy-chip").textContent = `${intent.kind} · ${intent.phase}${intent.edge ? ` · ${intent.edge}` : ""}`;
+          $("#policy-report").textContent = JSON.stringify({ intent: { id: intent.id, kind: intent.kind, phase: intent.phase, edge: intent.edge, source: intent.source }, policies: report }, null, 1);
+        }
         if (events.some((e) => e.type === "window/focused" && e.id !== "tip")) target.value = state.focus.window;
         fillTargets();
         fillFields();

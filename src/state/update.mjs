@@ -22,6 +22,7 @@ import { reconcilePolicies } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
+import { validIntent } from "./gesture.mjs";
 
 const RENDER = Object.freeze({ type: "render" });
 
@@ -289,6 +290,8 @@ const applyRulePatch = (win, patch, command) => {
   return next;
 };
 
+const samePlacement = (a, b) => ["x", "y", "width", "height"].every((key) => Object.is(a[key], b[key]));
+
 /** Requested versus accepted geometry for the fields a command set. */
 const geometryEdits = (id, command, placement) =>
   ["x", "y", "width", "height"].filter((key) => command[key] !== undefined && command[key] !== null).map((key) => edit(id, key, command[key], placement[key]));
@@ -463,8 +466,11 @@ const handlers = {
     const win = state.windows[command.id];
     if (!win) return rejected(state, command, "unknown-window");
     if (!optional(command.x, isCoordinate) || !optional(command.y, isCoordinate)) return rejected(state, command, "invalid-geometry");
+    if (!optional(command.intent, validIntent)) return rejected(state, command, "invalid-intent");
     const placement = { ...win.placement, x: command.x ?? win.placement.x, y: command.y ?? win.placement.y };
     const edits = ["x", "y"].filter((key) => command[key] !== undefined).map((key) => edit(win.id, key, command[key], placement[key]));
+    // A move to where the window already is changes nothing: no event and no render (a gesture's commit often is one).
+    if (samePlacement(placement, win.placement)) return { ...result(state), edits };
     return { ...result(setWindow(state, win.id, { placement }), [{ type: "window/moved", id: win.id, placement }], [RENDER]), edits };
   },
 
@@ -474,6 +480,7 @@ const handlers = {
     if (!optional(command.width, isExtent) || !optional(command.height, isExtent) || !optional(command.x, isCoordinate) || !optional(command.y, isCoordinate)) {
       return rejected(state, command, "invalid-geometry");
     }
+    if (!optional(command.intent, validIntent)) return rejected(state, command, "invalid-intent");
     const sizeValue = constrainSize(
       { width: command.width ?? win.placement.width, height: command.height ?? win.placement.height },
       win.constraints,
@@ -484,6 +491,7 @@ const handlers = {
       x: command.x ?? win.placement.x,
       y: command.y ?? win.placement.y,
     };
+    if (samePlacement(placement, win.placement)) return { ...result(state), edits: geometryEdits(win.id, command, placement) };
     // One event, even when `x`/`y` changed too (a mixed edit, a resize from a left or top edge): its `placement`
     // is the whole new placement, position included. Emitting `window/moved` as well would double-notify drags.
     return { ...result(setWindow(state, win.id, { placement }), [{ type: "window/resized", id: win.id, placement }], [RENDER]), edits: geometryEdits(win.id, command, placement) };

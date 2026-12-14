@@ -310,7 +310,9 @@ describe("coordinates: no hook means exactly the old behaviour", () => {
   test("the same gestures dispatch the same commands with and without a scale-1 hook", () => {
     const plain = script(false);
     const hooked = script(true);
-    assert.deepEqual(hooked.commands.map(({ gesture, ...c }) => c), plain.commands.map(({ gesture, ...c }) => c));
+    // The gesture token (and the intent id, which is the same token) is a fresh one per run.
+    const bare = ({ gesture, intent, ...c }) => ({ ...c, ...(intent ? { intent: { ...intent, id: "<token>" } } : {}) });
+    assert.deepEqual(hooked.commands.map(bare), plain.commands.map(bare));
     assert.deepEqual(hooked.state.windows, plain.state.windows);
   });
 

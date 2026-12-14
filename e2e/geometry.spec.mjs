@@ -23,4 +23,20 @@ test.describe("resolved geometry and object edits (geometry.html)", () => {
     const log = await page.evaluate(() => window.wm.log.slice(-1)[0]);
     expect(log).toMatchObject({ type: "window/resize", id: "notes", x: 123, width: 321 });
   });
+
+  test("geometry policies: the grid preference adjusts a move and the bounds requirement wins over it", async ({ page }) => {
+    await settle(page);
+    await page.locator("#pol-grid").check();
+    await page.locator("#pol-bounds").check();
+    const out = await page.evaluate(() => {
+      window.wm.move("notes", { x: 143, y: 57 });
+      const a = { ...window.wm.getState().windows.notes.placement };
+      const huge = window.wm.simulate({ type: "window/move", id: "notes", x: 99999, y: 0 });
+      return { a, huge: { x: huge.state.windows.notes.placement.x, suppressed: huge.policies.suppressed.map((s) => `${s.name}:${s.reason}:${s.by}`) } };
+    });
+    expect(out.a.x % 20).toBe(0);
+    expect(out.a.y).toBe(60);
+    expect(out.huge.x).toBeLessThan(99999);
+    expect(out.huge.suppressed).toContain("grid-20:overridden:stage-bounds");
+  });
 });

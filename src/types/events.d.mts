@@ -8,6 +8,13 @@ import type { Constraints, DropOp, DropZone, Layer, LayoutSpec, Mode, Placement,
 /** Why a command was refused. `command/rejected.reason` is one of these (an extension may add its own). */
 export type RejectionReason =
   | "handler-threw"
+  | "invalid-intent"
+  | "policy-violation"
+  | "incompatible-requirements"
+  | "companion-not-floating"
+  | "conflicting-companions"
+  | "invalid-policy-result"
+  | "policy-threw"
   | "invalid-command"
   | "unknown-command"
   | "invalid-id"
