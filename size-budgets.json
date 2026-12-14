@@ -1,14 +1,18 @@
 {
-  "_comment": "Bytes. entries: gzip of the minified esbuild bundle of each exports entry with its whole import graph. Roughly 15% over the numbers at 0.0.0 (raised for outcomes and transactions: entry . 47000, tarball 220000/770000/64 files) (37921/53693/1259/1290/3781/8442/56245/56087 gzip; tarball 180707 packed, 630237 unpacked, 57 files).",
+  "_comment": "Bytes. entries: gzip of the minified esbuild bundle of each exports entry with its whole import graph. Roughly 15% over the numbers at 0.0.0 (37921/53693/1259/1290/3781/8442/56245/56087 gzip; tarball 180707 packed, 630237 unpacked, 57 files). Raised for outcomes and transactions: manager.mjs grew (staged manager, labels) and now carries the command catalog, which ./react and ./element bundle too; two new core modules (64 files). Measured then: . 45401, ./browser 57048, ./react 63873, ./element 63694, tarball 215099 packed / 740937 unpacked.",
   "entries": {
-    ".": 47000,
+    ".": 49000,
     "./browser": 62000,
     "./algebra": 1500,
     "./transforms": 1500,
     "./layouts": 4500,
     "./css": 10000,
-    "./react": 65000,
-    "./element": 65000
+    "./react": 68000,
+    "./element": 68000
   },
-  "tarball": { "packed": 220000, "unpacked": 770000, "files": 64 }
+  "tarball": {
+    "packed": 226000,
+    "unpacked": 790000,
+    "files": 64
+  }
 }

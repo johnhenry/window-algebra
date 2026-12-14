@@ -1370,7 +1370,7 @@ export const COMMANDS = Object.freeze(Object.keys(handlers));
  * `options.context` adds the typed `change` summary (a `diffStates` diff plus requested/adjusted/affected windows).
  *
  * The result is `{ ok, outcome, state, events, effects, edits }` (accepted) or
- * `{ ok: false, outcome: "rejected", state, events, effects: [], reason, code }`; see `outcome.mjs`.
+ * `{ ok: false, outcome: "rejected", state, events, effects: [], reason, category }`; see `outcome.mjs`.
  */
 export const update = (state, command, extensions, options) => {
   if (!command || typeof command.type !== "string") {

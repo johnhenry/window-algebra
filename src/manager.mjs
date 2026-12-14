@@ -326,6 +326,8 @@ export const createWindowManager = ({
   // While a callback runs on a staged manager, the real one refuses to change: a command sent to it would
   // bypass the stage (and could notify or render mid-simulation).
   let staging = null;
+  // Set when a transaction starts: the gesture open until then is closed, so a reused token begins a new step.
+  let gestureBarrier = false;
   const guard = (what) => {
     if (staging) throw new TypeError(`wm.${what}() cannot run inside a simulate()/transaction() callback; use the staged manager the callback receives.`);
   };
@@ -337,6 +339,9 @@ export const createWindowManager = ({
    */
   const simulate = (input, second, third) => {
     if (typeof input === "function") return runStaged(input, { commit: false, options: second });
+    if (second !== undefined && (second === null || typeof second !== "object" || !("windows" in second))) {
+      throw new TypeError("wm.simulate(command, state?, options?): the second argument is a state; pass options third.");
+    }
     return evaluate(input, second === undefined ? getState() : second, third).out;
   };
 
@@ -347,7 +352,9 @@ export const createWindowManager = ({
     if (out.state !== getState()) {
       const last = entries[entries.length - 1];
       const token = command?.gesture;
-      if (token != null && undone.length === 0 && last?.gesture === token) {
+      const closed = gestureBarrier;
+      gestureBarrier = false;
+      if (token != null && undone.length === 0 && !closed && last?.gesture === token) {
         // Same gesture: replace the present (the gesture's first command already
         // pushed the pre-gesture state) and extend the entry. An ignored command
         // carrying the open gesture's token joins the gesture too.
@@ -401,8 +408,9 @@ export const createWindowManager = ({
     const open = () => {
       if (!isOpen()) throw new TypeError("This staged manager is only valid inside its simulate()/transaction() callback.");
     };
-    const stagedDispatch = (input) => {
+    const stagedDispatch = (input, extra) => {
       open();
+      if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
       return stage.apply(prepare(input).command);
     };
     const stagedSimulate = (input, state = stage.state, options) => {
@@ -439,7 +447,8 @@ export const createWindowManager = ({
   /** Run `fn` on a staged manager; `commit` keeps a successful result as one history step, one render and one notification. */
   const runStaged = (fn, { commit, options: given }) => {
     guard(commit ? "transaction" : "simulate");
-    if (typeof fn !== "function" || fn.constructor?.name === "AsyncFunction") throw new TypeError("Use a synchronous callback.");
+    if (commit) gestureBarrier = true;
+    if (typeof fn !== "function" || ["AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"].includes(fn.constructor?.name)) throw new TypeError("Use a synchronous callback.");
     const options = checkOptions(given, commit);
     const base = options.state ?? getState();
     const stage = createStaging(base, (state, command) => evaluatePrepared(command, state), { context: options.context });
@@ -669,13 +678,14 @@ export const createWindowManager = ({
     },
     /** Derived presentation tree and compiled render tree for the current state. */
     present,
-    render,
+    render: (command) => (guard("render"), render(command)),
     /**
      * Attach, replace, or (passing no renderer) remove the renderer driving
      * a given output's stage, then render it immediately. Multiple outputs
      * are driven by calling this once per output id.
      */
     setRenderer(outputId, outputRenderer) {
+      guard("setRenderer");
       if (outputRenderer) rendererMap.set(outputId, outputRenderer);
       else rendererMap.delete(outputId);
       render();

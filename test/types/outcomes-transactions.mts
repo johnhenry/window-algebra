@@ -46,3 +46,13 @@ const u: UpdateResult = update(createState(), { type: "window/blur" }, undefined
 if (u.change) u.change.context.requested.map((id: string) => id);
 wm.batch([{ type: "window/blur" }], { name: "x" });
 void [result, sim, single, label, b];
+
+// @ts-expect-error an async callback is a type error
+wm.transaction(async () => {});
+// @ts-expect-error a promise-returning callback too
+wm.simulate(() => Promise.resolve(1));
+wm.transaction((m) => m.move("a", { x: 1 }));
+const cat: "invalid" | "missing" | "conflict" | "failed" | undefined = out.ok ? undefined : out.category;
+// @ts-expect-error the category set is closed
+const bad: "policy" = out.ok ? "policy" : out.category;
+void [cat, bad];

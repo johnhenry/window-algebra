@@ -223,16 +223,18 @@ export const MIGRATIONS: Readonly<Record<number, (state: any) => any>>;
 /** `applied`: changed as asked. `adjusted`: accepted, but a requested value was changed (clamped). `unchanged`: nothing differs. */
 export type EditOutcome = "applied" | "adjusted" | "unchanged";
 /**
- * The coarse class of a rejection `reason`. `reason` is the stable machine code (`unknown-window`, `invalid-geometry`, ...);
- * `category` groups them. An extension may set its own `category` on its `command/rejected` event.
+ * The coarse class of a rejection, a closed set shared with Constrain. `reason` is the stable machine code
+ * (`unknown-window`, `invalid-geometry`, ...); `category` is `invalid` (malformed input), `missing` (names something
+ * that does not exist, including a foreign reference), `conflict` (well formed but refused: duplicates and policy) or
+ * `failed` (an extension threw). The full table is in docs/api/errors.md.
  */
-export type FailureCategory = "invalid-input" | "unknown-target" | "foreign-reference" | "unknown-command" | "duplicate-id" | "extension-failed" | "policy";
+export type FailureCategory = "invalid" | "missing" | "conflict" | "failed";
 /** One requested value and the one accepted. `path` is `"<window id>.<field>"`; `requested !== accepted` means the value was adjusted. */
 export interface EditEffect {
   path: string;
   requested: unknown;
   accepted: unknown;
-  /** The window id and the placement field (`x`, `y`, `width`, `height`) `path` names. */
+  /** The window id and the placement field (`x`, `y`, `width`, `height`) `path` names. The core always sets them; an id may contain dots, so the field is what follows the last dot of `path`. */
   id?: string;
   field?: string;
 }
@@ -256,6 +258,8 @@ export interface ChangeContext {
   steps: ChangeStep[];
   /** For each window, the indices of the commands (in `steps`) that named or changed it. */
   provenance: Record<string, number[]>;
+  /** `true` for a failed batch or transaction: nothing was kept, `steps` only say what was asked, `affected` and `provenance` are empty. */
+  rolledBack?: boolean;
 }
 /** The opt-in change summary (`{ context: true }`): a `diffStates` diff, empty for a no-op or a rejection, plus who asked for what. */
 export interface ChangeSummary {
@@ -288,7 +292,7 @@ export interface Rejected {
   effects: [];
   /** The stable machine code (also the `command/rejected` event's `reason`). */
   reason: string;
-  category: FailureCategory | (string & {});
+  category: FailureCategory;
   message?: string;
   detail?: unknown;
   change?: ChangeSummary;
@@ -298,14 +302,14 @@ export type UpdateResult = Succeeded | Rejected;
 /** What one command of a batch or transaction did. */
 export type BatchStep<C extends { type: string } = Command> = { index: number; command: C } & (
   | { ok: true; outcome: EditOutcome; edits: EditEffect[] }
-  | { ok: false; outcome: "rejected"; reason: string; category: string }
+  | { ok: false; outcome: "rejected"; reason: string; category: FailureCategory }
 );
 /** The command that failed a batch or transaction. */
 export interface BatchFailure<C extends { type: string } = Command> {
   index: number;
   command: C;
   reason: string;
-  category: string;
+  category: FailureCategory;
 }
 export type BatchSucceeded<C extends { type: string } = Command> = Succeeded & { steps: BatchStep<C>[] };
 /** A failed batch: the original `state`, no `effects`, and the `command/rejected` event of `failed`. */
@@ -701,6 +705,8 @@ export interface TransactionOptions extends ResultOptions {
   /** The undo and redo label of the step (1 to 128 characters). */
   name?: string;
 }
+/** A callback result that is not a promise: an async callback is a type error (and a run-time `TypeError`). */
+export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;
 /** What a staged manager does not offer: history, subscriptions, rendering and nested runs. */
 export type StagedUnavailable =
   | "subscribe" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
@@ -728,13 +734,13 @@ export interface WindowManager<C extends { type: string } = never> {
    * A dry run of several steps: `fn` receives a staged manager, nothing is committed (no notification, render, effect,
    * history or state change). The same callback may run as `transaction`. Synchronous only; throws are rethrown.
    */
-  simulate(fn: (staged: StagedManager<C>) => unknown, options?: StagedOptions): BatchResult<Command | C>;
+  simulate<R>(fn: (staged: StagedManager<C>) => SyncResult<R>, options?: StagedOptions): BatchResult<Command | C>;
   /**
    * Run `fn` on a staged manager and keep the result atomically: one undo step (named `options.name`), one render, one
    * notification. If any step is rejected nothing is kept (state, history and log are untouched) and `failed` names the first
    * rejected command. Synchronous only: async callbacks, nesting, and use of the staged manager after it returns throw `TypeError`.
    */
-  transaction(fn: (staged: StagedManager<C>) => unknown, options?: TransactionOptions): BatchResult<Command | C>;
+  transaction<R>(fn: (staged: StagedManager<C>) => SyncResult<R>, options?: TransactionOptions): BatchResult<Command | C>;
   /** `transaction` for a list of commands; stops at the first rejection. */
   batch(commands: ReadonlyArray<Command | C>, options?: TransactionOptions): BatchResult<Command | C>;
   /** The name of the step `undo()` would take back: a transaction's `name`, else the command catalog title; `null` when there is none. */

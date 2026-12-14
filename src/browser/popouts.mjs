@@ -104,7 +104,7 @@ export const attachPopouts = ({ wm, renderer, surfaceFor, open } = {}) => {
     events: [{ type: "command/rejected", command: "window/pop-out", id, reason }],
     effects: [],
     reason,
-    category: reason === "unknown-window" ? "unknown-target" : "policy",
+    category: reason === "unknown-window" ? "missing" : "conflict",
   });
 
   const titleOf = (id) => {

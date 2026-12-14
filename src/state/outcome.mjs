@@ -12,23 +12,29 @@
  */
 import { diffStates, same } from "./diff.mjs";
 
-const TARGETS = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split"]);
-const VALUES = new Set(["unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone"]);
-const EXACT = { "unknown-command": "unknown-command", "handler-threw": "extension-failed", "foreign-reference": "foreign-reference", "duplicate-id": "duplicate-id" };
+const MISSING = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split", "foreign-reference"]);
+const INVALID = new Set(["unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone", "unknown-command"]);
+/** The closed set of failure categories (shared with Constrain). */
+export const CATEGORIES = Object.freeze(["invalid", "missing", "conflict", "failed"]);
 
-/** The stable failure class for a rejection `reason` (an event's own `category` wins). Anything else is a `policy` refusal. */
+/**
+ * The failure category for a rejection `reason`: `invalid` (malformed input), `missing` (names something that does not
+ * exist), `conflict` (well formed but refused: duplicates and policy), `failed` (an extension threw). An event's own
+ * `category` is honoured only when it is one of these four; anything unknown is `conflict`.
+ */
 export const failureCategory = (reason, explicit) => {
-  if (typeof explicit === "string") return explicit;
-  if (typeof reason !== "string") return "policy";
-  if (EXACT[reason]) return EXACT[reason];
-  if (/^(invalid|missing)-/.test(reason) || VALUES.has(reason)) return "invalid-input";
-  if (TARGETS.has(reason)) return "unknown-target";
-  return "policy";
+  if (CATEGORIES.includes(explicit)) return explicit;
+  if (typeof reason !== "string") return "conflict";
+  if (reason === "handler-threw") return "failed";
+  if (reason === "duplicate-id") return "conflict";
+  if (MISSING.has(reason)) return "missing";
+  if (INVALID.has(reason) || /^(invalid|missing)-/.test(reason)) return "invalid";
+  return "conflict";
 };
 
 export const isRejection = (event) => event?.type === "command/rejected";
 
-/** Keep the last effect of each type (one render, the final focus). */
+/** Keep the last effect of each type (one render, the final focus). Used inside one command. */
 export const dedupeEffects = (effects) => {
   const seen = new Set();
   const out = [];
@@ -41,10 +47,22 @@ export const dedupeEffects = (effects) => {
   return out;
 };
 
+/** Across the steps of a batch only `render` and `focus` collapse (one render, the final focus); custom effects all stay. */
+export const mergeEffects = (effects) => {
+  const last = new Map();
+  effects.forEach((effect, i) => {
+    if (effect.type === "render" || effect.type === "focus") last.set(effect.type, i);
+  });
+  return effects.filter((effect, i) => (effect.type !== "render" && effect.type !== "focus") || last.get(effect.type) === i);
+};
+
 const isAdjusted = (edit) => !Object.is(edit.requested, edit.accepted);
 
 /** One edit: what was asked for and what was accepted, for `field` of window `id`. */
+/** `path` is `"<id>.<field>"`; `id` and `field` are always set by the core. Ids may contain dots, so the field is the part after the LAST dot. */
 export const edit = (id, field, requested, accepted) => ({ path: `${id}.${field}`, id, field, requested, accepted });
+
+const idOf = (e) => e.id ?? (typeof e.path === "string" && e.path.includes(".") ? e.path.slice(0, e.path.lastIndexOf(".")) : undefined);
 
 const idsOf = (command, before, after) => {
   const out = [];
@@ -64,8 +82,14 @@ const sorted = (set) => [...set].sort();
  * differs from the request. `affected`: windows that changed without being named. `steps` is the
  * provenance: per command, what it named and what it touched; `provenance` inverts that per window.
  */
-export const summarize = (before, entries, after) => {
+export const summarize = (before, entries, after, rolledBack = false) => {
   const diff = diffStates(before, after);
+  if (rolledBack) {
+    // A failed batch kept nothing: say what was asked, claim no effects.
+    const named = new Set(entries.flatMap((entry) => idsOf(entry.command, entry.before, entry.after)));
+    const steps = entries.map((entry) => ({ index: entry.index, type: entry.command?.type, requested: idsOf(entry.command, entry.before, entry.after), affected: [] }));
+    return { diff, context: { requested: sorted(named), adjusted: [], affected: [], steps, provenance: {}, rolledBack: true } };
+  }
   const requested = new Set();
   const adjusted = new Set();
   const steps = [];
@@ -75,7 +99,7 @@ export const summarize = (before, entries, after) => {
     const stepDiff = entry.before === entry.after ? null : diffStates(entry.before, entry.after);
     const touchedIds = stepDiff ? touched(stepDiff) : [];
     for (const id of named) requested.add(id);
-    for (const e of entry.result.edits ?? []) if (isAdjusted(e) && e.id !== undefined) adjusted.add(e.id);
+    for (const e of entry.result.edits ?? []) if (isAdjusted(e) && idOf(e) !== undefined) adjusted.add(idOf(e));
     for (const id of new Set([...named, ...touchedIds])) (provenance[id] ??= []).push(entry.index);
     steps.push({ index: entry.index, type: entry.command?.type, requested: named, affected: touchedIds.filter((id) => !named.includes(id)).sort() });
   }

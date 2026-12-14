@@ -42,13 +42,13 @@ describe("update outcomes (#25)", () => {
   test("rejected: reason is the machine code, category the coarse class; nothing changes", () => {
     const s = base();
     const cases = [
-      [{ type: "window/move", id: "zz", x: 1 }, "unknown-window", "unknown-target"],
-      [{ type: "window/move", id: "a", x: NaN }, "invalid-geometry", "invalid-input"],
-      [{ type: "nope" }, "unknown-command", "unknown-command"],
-      [{ type: "window/create", id: "a" }, "duplicate-id", "duplicate-id"],
-      [{ type: "window/move", id: "__proto__" }, "invalid-id", "invalid-input"],
-      [null, "invalid-command", "invalid-input"],
-      [{ type: "window/detach", id: "a" }, "not-tiled", "policy"],
+      [{ type: "window/move", id: "zz", x: 1 }, "unknown-window", "missing"],
+      [{ type: "window/move", id: "a", x: NaN }, "invalid-geometry", "invalid"],
+      [{ type: "nope" }, "unknown-command", "invalid"],
+      [{ type: "window/create", id: "a" }, "duplicate-id", "conflict"],
+      [{ type: "window/move", id: "__proto__" }, "invalid-id", "invalid"],
+      [null, "invalid-command", "invalid"],
+      [{ type: "window/detach", id: "a" }, "not-tiled", "conflict"],
     ];
     for (const [command, reason, category] of cases) {
       const out = update(s, command);
@@ -75,11 +75,26 @@ describe("update outcomes (#25)", () => {
       "x/clamp": (state) => ({ state: { ...state, tag: 1 }, edits: [{ path: "a.width", requested: 5, accepted: 4 }] }),
     };
     assert.equal(update(s, { type: "x/throw" }, ext).reason, "handler-threw");
-    assert.equal(update(s, { type: "x/throw" }, ext).category, "extension-failed");
+    assert.equal(update(s, { type: "x/throw" }, ext).category, "failed");
     assert.equal(update(s, { type: "x/bad" }, ext).reason, "handler-threw");
     const refused = update(s, { type: "x/refuse" }, ext);
-    assert.deepEqual([refused.ok, refused.reason, refused.category], [false, "nope", "policy"]);
+    assert.deepEqual([refused.ok, refused.reason, refused.category], [false, "nope", "conflict"]);
     assert.equal(update(s, { type: "x/clamp" }, ext).outcome, "adjusted");
+  });
+
+  test("category is a closed set; an extension's own category counts only if it is in the set", () => {
+    const s = base();
+    const ext = {
+      "x/a": (state, c) => ({ state, events: [{ type: "command/rejected", command: c.type, reason: "r", category: "missing" }] }),
+      "x/b": (state, c) => ({ state, events: [{ type: "command/rejected", command: c.type, reason: "r", category: "whatever" }] }),
+    };
+    assert.equal(update(s, { type: "x/a" }, ext).category, "missing");
+    assert.equal(update(s, { type: "x/b" }, ext).category, "conflict");
+    const closed = ["invalid", "missing", "conflict", "failed"];
+    for (const reason of ["unknown-layer", "missing-id", "last-workspace", "too-small", "no-urgent-window", "empty-scratchpad", "unknown-split", "unknown-parent", "blocked"]) {
+      const { reject } = { reject: (r) => update(s, { type: "x/c" }, { "x/c": (st, c) => ({ state: st, events: [{ type: "command/rejected", command: c.type, reason: r }] }) }) };
+      assert.ok(closed.includes(reject(reason).category), reason);
+    }
   });
 
   test("pure result is plain data and never mutates the input", () => {
@@ -126,6 +141,16 @@ describe("change summary (#25)", () => {
     assert.deepEqual(update(s, { type: "window/move", id: "zz", x: 1 }, undefined, { context: true }).change.context.requested, []);
   });
 
+  test("adjusted ids come from the path when an extension's edit has no id (ids may contain dots)", () => {
+    const s = update(base(), { type: "window/create", id: "w.1", mode: "floating" }).state;
+    const ext = { "x/e": (st) => ({ state: { ...st, t: 1 }, edits: [{ path: "w.1.width", requested: 5, accepted: 4 }] }) };
+    const out = update(s, { type: "x/e" }, ext, { context: true });
+    assert.deepEqual(out.change.context.adjusted, ["w.1"]);
+    const real = update(s, { type: "window/resize", id: "w.1", width: 1 }, undefined, { context: true });
+    assert.equal(real.edits[0].id, "w.1");
+    assert.equal(real.edits[0].field, "width");
+  });
+
   test("not computed unless asked", () => {
     assert.equal("change" in update(base(), { type: "window/blur" }), false);
   });
@@ -144,10 +169,15 @@ describe("manager results (#25)", () => {
     const wm = createWindowManager({ state: base() });
     const other = createWindowManager({ state: base() });
     const foreign = wm.dispatch({ type: "window/focus", id: other.ref("a") });
-    assert.deepEqual([foreign.ok, foreign.reason, foreign.category], [false, "foreign-reference", "foreign-reference"]);
+    assert.deepEqual([foreign.ok, foreign.reason, foreign.category], [false, "foreign-reference", "missing"]);
     const layout = wm.dispatch({ type: "layout/set", layout: { type: "nonesuch" } });
     assert.deepEqual([layout.ok, layout.reason], [false, "unknown-layout"]);
     assert.equal(wm.move("a", {}).outcome, "unchanged");
+  });
+
+  test("simulate(command, options) misuse is a clear TypeError", () => {
+    const wm = createWindowManager({ state: base() });
+    assert.throws(() => wm.simulate({ type: "window/blur" }, { context: true }), /state/);
   });
 
   test("onRejected still fires once per rejection; unchanged results make no undo step and no notification", () => {

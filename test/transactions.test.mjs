@@ -30,6 +30,23 @@ describe("pure batch (#17)", () => {
     assert.equal(out.effects.filter((e) => e.type === "render").length, 1);
   });
 
+  test("custom effects survive across steps; render is merged and the last focus wins", () => {
+    const ext = { "x/toast": (state, c) => ({ state: { ...state, n: (state.n ?? 0) + 1 }, effects: [{ type: "toast", text: c.text }, { type: "render" }] }) };
+    const out = batch(seed(), [{ type: "x/toast", text: "one" }, { type: "x/toast", text: "two" }], ext);
+    assert.deepEqual(out.effects.filter((e) => e.type === "toast").map((e) => e.text), ["one", "two"]);
+    assert.equal(out.effects.filter((e) => e.type === "render").length, 1);
+    const f = batch(seed(), [{ type: "window/focus", id: "a" }, { type: "window/focus", id: "b" }]);
+    assert.deepEqual(f.effects.filter((e) => e.type === "focus"), [{ type: "focus", id: "b" }]);
+  });
+
+  test("a failed batch's context is rolled back: empty diff, no provenance", () => {
+    const out = batch(seed(), [{ type: "window/move", id: "a", x: 1 }, { type: "window/move", id: "zz", x: 2 }], undefined, { context: true });
+    assert.equal(out.change.diff.empty, true);
+    assert.equal(out.change.context.rolledBack, true);
+    assert.deepEqual(out.change.context.provenance, {});
+    assert.deepEqual(out.change.context.affected, []);
+  });
+
   test("failure keeps the original state, names the command, discards effects", () => {
     const s = seed();
     const out = batch(s, [{ type: "window/move", id: "a", x: 1 }, { type: "window/move", id: "zz", x: 2 }, { type: "window/move", id: "b", x: 3 }]);
@@ -217,6 +234,20 @@ describe("manager transaction (#17)", () => {
     assert.deepEqual(out.change.context.provenance, { a: [0], b: [1] });
   });
 
+  test("generators and staged dispatch options are refused", () => {
+    const { wm } = rig();
+    assert.throws(() => wm.transaction(function* () {}), TypeError);
+    assert.throws(() => wm.transaction(async function* () {}), TypeError);
+    assert.throws(() => wm.transaction((m) => m.dispatch({ type: "window/blur" }, { context: true })), TypeError);
+  });
+
+  test("setRenderer and render on the outer manager are refused inside a callback", () => {
+    const { wm } = rig();
+    assert.throws(() => wm.transaction(() => wm.setRenderer("primary", { commit() {} })), TypeError);
+    assert.throws(() => wm.simulate(() => wm.render()), TypeError);
+    assert.doesNotThrow(() => wm.render());
+  });
+
   test("invalid options throw", () => {
     const { wm } = rig();
     assert.throws(() => wm.transaction(() => {}, { nope: 1 }), TypeError);
@@ -386,5 +417,48 @@ describe("undoLabel and redoLabel (#17)", () => {
     assert.equal(wm.undoLabel, "Keep");
     wm.load(seed());
     assert.equal(wm.undoLabel, "Load state");
+  });
+});
+
+describe("transactions and coalesced gestures (#17)", () => {
+  const drag = (wm, token, from, to) => { for (let i = from; i <= to; i += 1) wm.move("a", { x: i, y: i }, { gesture: token }); };
+
+  test("a transaction closes an open gesture: the same token afterwards is a new step", () => {
+    const { wm } = rig();
+    drag(wm, "g", 1, 3);
+    wm.transaction((m) => m.move("b", { x: 50 }), { name: "Nudge" });
+    drag(wm, "g", 4, 6);
+    assert.equal(x(wm, "a"), 6);
+    wm.undo();
+    assert.equal(x(wm, "a"), 3, "the second drag was its own step");
+    wm.undo();
+    assert.equal(x(wm, "b"), 10);
+    wm.undo();
+    assert.equal(x(wm, "a"), 10);
+    assert.equal(wm.canUndo, false);
+  });
+
+  test("even a rejected or unchanged transaction closes the open gesture", () => {
+    const { wm } = rig();
+    drag(wm, "g", 1, 2);
+    wm.transaction((m) => m.close("zz"));
+    drag(wm, "g", 3, 4);
+    wm.undo();
+    assert.equal(x(wm, "a"), 2);
+  });
+
+  test("gesture-tagged commands inside a transaction are one step and log as the transaction", () => {
+    const { wm } = rig();
+    wm.transaction((m) => {
+      m.move("a", { x: 1, y: 1 }, { gesture: "g" });
+      m.move("a", { x: 2, y: 2 }, { gesture: "g" });
+    });
+    assert.equal(wm.log.length, 2);
+    wm.undo();
+    assert.equal(x(wm, "a"), 10);
+    assert.equal(wm.canUndo, false);
+    wm.redo();
+    assert.equal(x(wm, "a"), 2);
+    assert.deepEqual(replay(wm.origin, wm.log), wm.getState());
   });
 });

@@ -6,7 +6,7 @@
  */
 import { update } from "./update.mjs";
 import { same } from "./diff.mjs";
-import { dedupeEffects, isRejection, summarize } from "./outcome.mjs";
+import { mergeEffects, isRejection, summarize } from "./outcome.mjs";
 
 /**
  * A staged run over `base`. `run(state, command)` returns one finished result (`finish`/`reject`); `apply`
@@ -61,12 +61,12 @@ export const createStaging = (base, run, options = {}) => {
           outcome,
           state,
           events: entries.flatMap((entry) => entry.result.events),
-          effects: dedupeEffects(entries.flatMap((entry) => entry.result.effects)),
+          effects: mergeEffects(entries.flatMap((entry) => entry.result.effects)),
           edits,
           steps,
         };
       }
-      if (options.context) result.change = summarize(base, entries, result.state);
+      if (options.context) result.change = summarize(base, entries, result.state, !result.ok);
       return result;
     },
   };
