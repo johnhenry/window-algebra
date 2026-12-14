@@ -5,9 +5,9 @@
  * derived presentation to a renderer on a schedule.
  */
 import { createState } from "./state/create.mjs";
-import { update } from "./state/update.mjs";
+import { update, policyRunner } from "./state/update.mjs";
 import { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
-import { makeDisposable } from "./lifecycle.mjs";
+import { makeDisposable, whenDisposed } from "./lifecycle.mjs";
 import { same, snapshot } from "./state/diff.mjs";
 import { findRule, ruleView, highestRuleNumber } from "./state/rules.mjs";
 import { rulesFor, settlePolicies } from "./state/policy.mjs";
@@ -173,7 +173,8 @@ export const createWindowManager = ({
   const extensions = { ...handlers, ...pipeline.extensions };
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
-  const initial = settlePolicies(given).state;
+  const settled = settlePolicies(given, policyRunner(extensions));
+  const initial = settled.state;
   // The highest rule number this manager has seen anywhere: in the current state, in a state it left behind (undo,
   // `reset`, `load`), or as a rule id chosen by the caller. It never goes down, and commands that can generate rule
   // ids carry it (`ruleSeq`), so a generated id is never handed out twice and the log still replays to the same ids.
@@ -631,10 +632,22 @@ export const createWindowManager = ({
       else onEffect?.(effect, wm);
     }
     // An unchanged result (same state) makes no undo step and no notification; a rejection still says why.
-    if (out.ok && out.state === prior) return out;
+    if (out.ok && out.state === prior) {
+      announceGesture(command, out);
+      return out;
+    }
     notify(out.events, command);
     if (onRejected) for (const event of out.events) if (event.type === "command/rejected") onRejected(event, command, wm);
+    announceGesture(command, out);
     return out;
+  };
+
+  // Gesture listeners hear every dispatched command that carries a gesture `intent`, whatever came of it: a `commit`
+  // that changes nothing leaves no notification, yet it is exactly what ends a gesture.
+  const gestureListeners = new Set();
+  const announceGesture = (command, out) => {
+    if (disposed || gestureListeners.size === 0 || command === null || typeof command !== "object" || command.intent === null || typeof command.intent !== "object") return;
+    for (const listener of [...gestureListeners]) if (gestureListeners.has(listener)) listener({ intent: command.intent, command, result: out });
   };
 
   const STAGED_OPTIONS = ["name", "context", "state"];
@@ -699,7 +712,7 @@ export const createWindowManager = ({
         return Object.freeze(Object.keys(stage.state.windows).map(refFor));
       },
     };
-    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "subscribe", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
+    for (const name of ["undo", "redo", "load", "restoreState", "reset", "clone", "dispose", "own", "transaction", "batch", "subscribe", "subscribeGestures", "observe", "observeWindow", "observeSelector", "subscribeWindow", "subscribeSelector", "snapshot", "rule"]) {
       staged[name] = unavailable(`wm.${name}`);
     }
     return Object.freeze(staged);
@@ -965,6 +978,16 @@ export const createWindowManager = ({
       if (typeof listener !== "function") throw new TypeError("wm.subscribe(listener): the listener must be a function.");
       return detacher(observeAll(listener));
     },
+    /**
+     * `listener({ intent, command, result })` after every dispatched command that carries a gesture `intent` (see
+     * `window/move`), changed, unchanged or rejected: the way to learn that a gesture ended (a `commit` that changes
+     * nothing sends no notification). Returns an idempotent unsubscribe function.
+     */
+    subscribeGestures(listener) {
+      if (typeof listener !== "function") throw new TypeError("wm.subscribeGestures(listener): the listener must be a function.");
+      gestureListeners.add(listener);
+      return () => gestureListeners.delete(listener);
+    },
     /** `subscribe`, as a disposable: `{ dispose(), [Symbol.dispose](), closed, flush(), cancel() }`. Takes `{ initial?, schedule? }`. */
     observe: observeAll,
     /** One window by id or reference: `listener({ id, exists, window, previous, kind }, info)` when its record changes. */
@@ -1077,7 +1100,14 @@ export const createWindowManager = ({
           : resource?.[Symbol.dispose]?.bind(resource) ?? resource?.dispose?.bind(resource) ?? resource?.detach?.bind(resource) ?? resource?.destroy?.bind(resource);
       if (typeof release !== "function") throw new TypeError("wm.own(resource): a function, or an object with dispose(), detach() or destroy().");
       if (disposed) release();
-      else owned.push(release);
+      else {
+        owned.push(release);
+        // A resource that is disposed early is forgotten, so a long-lived manager does not hold every one it ever owned.
+        whenDisposed(resource, () => {
+          const at = owned.indexOf(release);
+          if (at !== -1) owned.splice(at, 1);
+        });
+      }
       return resource;
     },
 
@@ -1193,7 +1223,7 @@ export const createWindowManager = ({
   const install = (given, type) => {
     const before = getState();
     // Continuous rule policies are brought in step first, so a restored state is consistent the moment it is installed.
-    const { state: next, events: policyEvents } = settlePolicies(given);
+    const { state: next, events: policyEvents, effects: policyEffects } = settlePolicies(given, policyRunner(extensions));
     noteRules(next);
     history = historyOn ? record(history, next) : { ...history, present: next };
     entries.push({ load: next });
@@ -1202,6 +1232,8 @@ export const createWindowManager = ({
     redoBase = undefined;
     const events = [{ type }, ...policyEvents, ...focusChange(before, next)];
     render();
+    // What the policies' handlers asked for besides drawing (focus is reported by `focusChange`).
+    for (const effect of policyEffects) if (effect.type !== "render" && effect.type !== "focus") onEffect?.(effect, api);
     notify(events, null);
     return { state: next, events };
   };
@@ -1227,6 +1259,10 @@ export const createWindowManager = ({
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Several owned resources failed to dispose.");
   });
+
+  // The same for a state the manager was created over: what its settled policies asked for (focus included, as there
+  // is no earlier state to compare with) reaches `onEffect` once, now that the manager exists.
+  for (const effect of settled.effects) if (effect.type !== "render") onEffect?.(effect, api);
 
   return api;
 };

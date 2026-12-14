@@ -325,7 +325,7 @@ Sets `status: "fullscreen"`. While a visible window is fullscreen, `derive` pres
 
 - **Events:** `window/status-changed { id, status: "fullscreen", previous }`, then the focus events.
 - **Effects:** `render`, plus `focus`.
-- **Rejections:** `unknown-window`.
+- **Rejections:** `unknown-window`, `not-on-workspace` (the window is hidden in the scratchpad: it has no screen to take, and a second fullscreen window would be left beside the one that has it).
 
 ### `window/restore`
 
@@ -411,7 +411,7 @@ Pins (`draggable: false`) or unpins (anything else, including omitted) a window.
 { type: "window/release-override", id, field }
 ```
 
-Hands a field that a user's edit has been holding back (a continuous-[rule](./queries.md#rules) override, which otherwise lasts as long as the window) to the rules again. If a continuous rule still matches, it takes the field at once. `field` is `draggable` or `constraints`. `unchanged` when the field is not overridden. Manager: `wm.clearOverride(id, field)`.
+Hands a field that a user's edit has been holding back (a continuous-[rule](./queries.md#rules) override, which otherwise lasts as long as the window) to the rules again. If a continuous rule still matches, it takes the field at once. `field` is one of `CONTINUOUS_FIELDS`. `unchanged` when the field is not overridden. Manager: `wm.clearOverride(id, field)`.
 
 - **Events:** `window/override-released { id, field }`, then `window/policy-changed` when a rule takes the field.
 - **Effects:** `render`.

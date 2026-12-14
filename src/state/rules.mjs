@@ -25,8 +25,8 @@ import { LAYERS, ROLES, STATUSES } from "./create.mjs";
 
 /** Recognised `match` keys. */
 export const MATCH_FIELDS = Object.freeze(["role", "id", "idPrefix", "title", "titleRegex", "app", "parent"]);
-/** The `set` keys a `"continuous"` rule may hold: plain record fields that can be kept in step and given back. */
-export const CONTINUOUS_FIELDS = Object.freeze(["draggable", "constraints"]);
+/** The `set` keys a `"continuous"` rule may hold: the plain record fields (draggable, constraints, anchor) and the structural ones (workspace, mode, layer, status, placement), which a policy changes through the same handlers a command uses. */
+export const CONTINUOUS_FIELDS = Object.freeze(["draggable", "constraints", "workspace", "mode", "layer", "status", "placement", "anchor"]);
 /** Rule lifetimes. */
 export const LIFETIMES = Object.freeze(["creation", "continuous"]);
 /** Recognised `set` keys — the same window fields a rule may override. */
@@ -67,6 +67,19 @@ export const matchRules = (state, win) =>
 
 const validRuleId = (id) => typeof id === "string" && id !== "" && !(id in Object.prototype);
 
+const COORD = (v) => (typeof v === "number" && Number.isFinite(v)) || v === "center";
+const EXTENT = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+/** A continuous placement is applied through `window/resize`: only its four keys, each a value that command accepts. */
+const validContinuousValues = (set) => {
+  if (set.placement !== undefined) {
+    for (const [key, value] of Object.entries(set.placement)) {
+      if (key === "x" || key === "y" ? !COORD(value) : key === "width" || key === "height" ? !EXTENT(value) : true) return false;
+    }
+  }
+  if (set.anchor && set.anchor.to !== undefined && (typeof set.anchor.to !== "string" || set.anchor.to in Object.prototype)) return false;
+  return true;
+};
+
 const isValidRule = (rule) => {
   if (!isPlainObject(rule)) return false;
   const { match, set, id, enabled, priority, lifetime, ...rest } = rule;
@@ -76,6 +89,7 @@ const isValidRule = (rule) => {
   if (priority !== undefined && !(typeof priority === "number" && Number.isFinite(priority))) return false;
   if (lifetime !== undefined && !LIFETIMES.includes(lifetime)) return false;
   if (lifetime === "continuous" && set !== undefined && isPlainObject(set) && Object.keys(set).some((key) => !CONTINUOUS_FIELDS.includes(key))) return false;
+  if (lifetime === "continuous" && isPlainObject(set) && !validContinuousValues(set)) return false;
   if (match !== undefined) {
     if (!isPlainObject(match)) return false;
     for (const key of Object.keys(match)) if (!MATCH_FIELDS.includes(key)) return false;

@@ -56,6 +56,7 @@ When `drops` is given, the drag-and-drop command handlers (`window/drop`, `swap-
 | `simulate(command, state = getState(), options?)` | A dry run: the same result `dispatch` would return, with no history, render, log or notification. The drag preview uses it so custom extensions and drops apply. |
 | `simulate(fn, options?)`, `transaction(fn, options?)`, `batch(commands, options?)` | Several steps on a staged manager; see [Transactions and simulation](#transactions-and-simulation). |
 | `subscribe(listener)` | Returns an unsubscribe function; see [Subscribe, observe and dispose](#subscribe-observe-and-dispose) for `observe`, `observeWindow`, `observeSelector` and `dispose`. `listener(state, events, command)` after every dispatch, and after undo, redo and load (with `command` = `null`). It is called even when a command was rejected (the rejection is in `events`). Returns an unsubscribe function. |
+| `subscribeGestures(listener)` | `listener({ intent, command, result })` after every dispatched command that carries a [gesture `intent`](#gesture-intent), whether it changed anything or not (a `commit` that settles nothing sends no `subscribe` notification, yet it is what ends the gesture) or was rejected. Not called for `simulate` or inside a transaction. Returns an unsubscribe function. `overlay.gesturePreview` is built on it. |
 | `extensions` | The command handlers passed to `update`: your `extensions`, plus the rebuilt drop handlers when `drops` was given. |
 | `drops` | The drop-interpreter registry in effect (`DROPS` plus `drops`). |
 

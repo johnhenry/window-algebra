@@ -63,7 +63,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw, in any hook or while its answer was read (`category` failed; `detail.policy`, `detail.hook`) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
-| `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |
+| `invalid-field` | `window/release-override` (`field` is not one of `CONTINUOUS_FIELDS`) |
 | `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder`, `rule/add`, `rule/move` |
 | `invalid-weights` | `layout/resize-split` |
 | `missing-value` | `layout/resize-split` |
@@ -81,7 +81,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `no-urgent-window` | `focus/urgent` |
 | `empty-scratchpad` | `scratchpad/toggle` |
 | `not-scratchpad` | `scratchpad/toggle`, `window/from-scratchpad` |
-| `not-on-workspace` | `window/promote`, `window/swap`, `window/focus`, `focus/urgent` (a window hidden in the scratchpad, or a child of one) |
+| `not-on-workspace` | `window/promote`, `window/swap`, `window/focus`, `focus/urgent`, `window/fullscreen` (a window hidden in the scratchpad, or a child of one) |
 | `popped-out` | `window/focus` (a window that is popped out, or a child of one) |
 | `not-visible` | `window/focus` (the target would still not be shown after the focus policy ran) |
 | `hidden-parent` | `window/create` (the parent is hidden in the scratchpad) |

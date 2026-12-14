@@ -299,7 +299,7 @@ export interface RuleSet {
 /** When a rule acts: `"creation"` once, on a window as it is created (a default); `"continuous"` while the window matches (a policy). */
 export type RuleLifetime = "creation" | "continuous";
 /** The `set` keys a `"continuous"` rule may hold. */
-export type ContinuousField = "draggable" | "constraints";
+export type ContinuousField = "draggable" | "constraints" | "workspace" | "mode" | "layer" | "status" | "placement" | "anchor";
 
 /** A rule as you write it. `id` is optional: the core assigns `rule-<n>` to a rule without one. */
 export interface Rule {
@@ -311,7 +311,7 @@ export interface Rule {
   enabled?: boolean;
   /** Default `0`. Rules apply lowest first, so the highest wins a field; equal priorities keep list order (later wins). */
   priority?: number;
-  /** Default `"creation"`. A `"continuous"` rule's `set` is limited to `draggable` and `constraints`. */
+  /** Default `"creation"`. A `"continuous"` rule's `set` is limited to `ContinuousField`s (the structural ones go through the same handlers a command uses). */
   lifetime?: RuleLifetime;
 }
 /** A rule as stored in `config.rules`: it always has an id; defaults (`enabled: true`, `priority: 0`, `lifetime: "creation"`) are not stored. */
@@ -330,9 +330,12 @@ export interface RuleView {
   set: RuleSet;
 }
 /** What a continuous rule holds on one field of a window (`window.policy`). */
-export type PolicyLease = { rule: string; base: unknown; applied: unknown } | { overridden: true };
+export type PolicyLease =
+  | { rule: string; base: unknown; applied: unknown; requested?: unknown; size?: { from: { width?: unknown; height?: unknown }; to: { width?: unknown; height?: unknown } }; claimed?: string[] }
+  | { overridden: true }
+  | { claimed: string[] };
 /** A governed field as `rulesFor(...).governed` reports it. */
-export type GovernedField = { state: "applied"; rule: string; value: unknown } | { state: "overridden" };
+export type GovernedField = { state: "applied"; rule: string; value: unknown; keys?: string[] } | { state: "overridden" } | { state: "claimed"; keys: string[] };
 
 // ------------------------------------------------------------------ config
 

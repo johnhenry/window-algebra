@@ -964,6 +964,8 @@ export interface WindowManager<C extends { type: string } = never> {
   readonly policies: PolicyDescription[];
   /** `listener(state, events, command)` after every dispatch, undo, redo and load. Returns an idempotent unsubscribe function. */
   subscribe(listener: Listener<Command | C>): () => void;
+  /** `listener({ intent, command, result })` after every dispatched command that carries a gesture `intent`, changed, unchanged or rejected (a `commit` that changes nothing sends no `subscribe` notification). Returns an idempotent unsubscribe function. */
+  subscribeGestures(listener: (gesture: { intent: Readonly<GestureIntent>; command: Readonly<Command | C>; result: UpdateResult }) => void): () => void;
   /** `subscribe` as a disposable (`dispose()`, `using`). The listener keeps the full-state signature. */
   observe(listener: Listener<Command | C>, options?: ObserveOptions): Observation;
   /** One window, by id or reference: delivers when its record changes (and not for anything else, focus included). */

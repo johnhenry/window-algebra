@@ -8,3 +8,4 @@ export { attachSync, toSnapshot, fromSnapshot, SYNC_CHANNEL } from "./sync.mjs";
 export { createPalette, parseShortcut, matchesShortcut, PALETTE_CSS } from "./palette.mjs";
 export { chromeSurface, buildChrome, setChromeTitle, CHROME_BUTTONS, DEFAULT_CHROME_BUTTONS, DEFAULT_CHROME_LABELS } from "./chrome.mjs";
 export { attachDirection, pageDirection } from "./direction.mjs";
+export { createOverlay, OVERLAY_KINDS } from "./overlay.mjs";

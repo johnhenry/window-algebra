@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Overlay annotations</title>
+    <link rel="stylesheet" href="./shared/style.css" />
+    <style>
+      .note { margin: 8px 16px 0; font-size: 12.5px; color: var(--muted); }
+      .note code { background: var(--surface-2); border-radius: 4px; padding: 0 4px; }
+      #viewport { position: relative; overflow: auto; margin: 8px; min-height: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+      /* The world is the renderer's, the input adapter's and the overlay's root; the page scales it. */
+      #world { position: relative; width: 900px; height: 520px; transform-origin: 0 0; background: var(--surface); }
+      #world[dir="rtl"] { transform-origin: 100% 0; }
+      .cell { padding: 10px 12px; font-size: 13px; }
+      #status { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+      .badge { position: absolute; right: 4px; top: 4px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font: 600 11px/1.5 var(--mono); }
+      #list { margin: 0 16px 8px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+    </style>
+  </head>
+  <body class="app" style="grid-template-rows: auto auto auto 1fr auto">
+    <header class="site"></header>
+    <nav class="toolbar" aria-label="Annotations" style="flex-wrap: wrap">
+      <button class="btn small" id="guides" type="button" aria-pressed="false">Edge guides</button>
+      <button class="btn small" id="distance" type="button" aria-pressed="false">Distance</button>
+      <button class="btn small" id="group" type="button" aria-pressed="false">Group outline</button>
+      <button class="btn small" id="preview" type="button" aria-pressed="false">Preview</button>
+      <button class="btn small" id="invalid" type="button" aria-pressed="false">Invalid</button>
+      <button class="btn small" id="logical" type="button" aria-pressed="false">Inline-start mark</button>
+      <button class="btn small" id="badge" type="button" aria-pressed="false">Badge on b</button>
+      <button class="btn small" id="viewport-mark" type="button" aria-pressed="false">Mark this button (viewport space)</button>
+      <button class="btn small" id="handle" type="button" aria-pressed="false">Guide handle</button>
+      <span class="sep"></span>
+      <button class="btn small" id="begin" type="button">Begin gesture</button>
+      <button class="btn small" id="commit" type="button">Commit</button>
+      <button class="btn small" id="cancel" type="button">Cancel</button>
+      <button class="btn small" id="clear" type="button">Clear</button>
+      <button class="btn small" id="close-b" type="button">Close b</button>
+      <button class="btn small" id="dispose" type="button">Dispose layer</button>
+      <span class="sep"></span>
+      <label>Zoom <input type="range" id="zoom" min="0.5" max="1.5" step="0.25" value="1" /></label>
+      <button class="btn small" id="rtl" type="button" aria-pressed="false">RTL</button>
+      <button class="btn small" id="narrow" type="button" aria-pressed="false">Narrow stage</button>
+      <span id="status"></span>
+    </nav>
+    <p class="note">
+      <code>createOverlay({ root })</code> adds one pointer-transparent layer to the stage root. Marks are stage units, so they follow the zoom (a CSS transform on the world),
+      the stage's size and <code>dir="rtl"</code> with no extra code, and they never take focus or clicks: click through a mark to the window beneath it.
+      Only the <em>guide handle</em> is interactive (focusable, drag it, or Enter / Space). Marks that name a window go when it closes; a gesture session clears on commit and cancel.
+    </p>
+    <div id="viewport" role="region" aria-label="Stage viewport"><div id="world" role="group" aria-label="Stage"></div></div>
+    <pre id="list" aria-label="Annotations on screen"></pre>
+
+    <script type="module">
+      import { createWindowManager, createState, createCoordinateSpaces } from "../src/index.mjs";
+      import { createDomRenderer, attachInput, attachDirection, createSurfaceRegistry, createFrameScheduler, createOverlay } from "../src/browser/index.mjs";
+      import { initPage, h } from "./shared/kit.mjs";
+
+      initPage({ current: "./overlay.html", title: "Overlay annotations" });
+
+      const $ = (id) => document.getElementById(id);
+      const world = $("world");
+      let zoom = 1;
+      const coordinates = {
+        toStage(clientX, clientY) {
+          const r = world.getBoundingClientRect();
+          return { x: (clientX - (world.getAttribute("dir") === "rtl" ? r.right - r.width : r.left)) / zoom, y: (clientY - r.top) / zoom };
+        },
+        scale: () => zoom,
+      };
+      const spaces = createCoordinateSpaces({ outputs: { main: { viewport: coordinates } }, output: "main" });
+
+      const surfaces = createSurfaceRegistry();
+      const renderer = createDomRenderer({ root: world, surfaceFor: surfaces, chrome: { buttons: ["close"] }, coordinates });
+      const wm = createWindowManager({
+        state: createState({ layout: { type: "floating" }, config: { bounds: "stage" } }),
+        renderer,
+        schedule: createFrameScheduler(),
+        history: 100,
+      });
+      attachInput({ root: world, wm, keyboard: true, coordinates });
+      attachDirection({ wm, element: world });
+
+      const open = (id, title, placement) => {
+        surfaces.set(id, { mount: (el) => el.append(h("div", { class: "cell" }, `${title} (${id})`, h("br"), h("button", { class: "btn small", id: `btn-${id}`, type: "button" }, `focus ${id}`))), unmount: () => {} });
+        wm.create({ id, title, mode: "floating", placement });
+      };
+      open("a", "Alpha", { x: 40, y: 40, width: 260, height: 160 });
+      open("b", "Beta", { x: 420, y: 90, width: 260, height: 160 });
+      open("c", "Gamma", { x: 200, y: 300, width: 300, height: 160 });
+
+      const overlay = createOverlay({
+        root: world,
+        wm,
+        coordinates,
+        spaces,
+        // The renderer hook: the `badge` kind is drawn by the page, everything else by the layer.
+        render(annotation, { document: doc }) {
+          if (annotation.kind !== "badge") return undefined;
+          const badge = doc.createElement("span");
+          badge.className = "badge";
+          badge.textContent = annotation.label;
+          return badge;
+        },
+      });
+      window.overlay = overlay;
+      window.wm = wm;
+
+      // ---------------------------------------------------------------- the marks
+      const toggles = {
+        guides: () => [
+          { id: "guide-left", kind: "guide", axis: "x", at: () => wm.rect("a").rect.x, label: "a.left", windows: ["a"] },
+          { id: "guide-top", kind: "guide", axis: "y", at: () => wm.rect("b").rect.y, label: "b.top", windows: ["b"] },
+        ],
+        distance: () => [
+          {
+            id: "distance",
+            kind: "distance",
+            windows: ["a", "b"],
+            a: ({ rect }) => ({ x: rect("a").x + rect("a").width, y: rect("a").y + rect("a").height / 2 }),
+            b: ({ rect }) => ({ x: rect("b").x, y: rect("a").y + rect("a").height / 2 }),
+            label: true,
+          },
+        ],
+        group: () => [{ id: "group", kind: "outline", rects: [{ window: "a" }, { window: "b" }, { window: "c" }], label: "group" }],
+        preview: () => [{ id: "preview", kind: "preview", rect: { x: 700, y: 330, width: 160, height: 140 }, label: "would land here" }],
+        invalid: () => [{ id: "invalid", kind: "invalid", rect: { x: 700, y: 20, width: 160, height: 100 }, label: "too small" }],
+        logical: () => [{ id: "logical", kind: "preview", logical: true, rect: { x: 12, y: 480, width: 120, height: 24 }, label: "inline-start 12" }],
+        badge: () => [{ id: "badge", kind: "badge", rect: { window: "b" }, label: "beta" }],
+        "viewport-mark": () => {
+          const r = $("viewport-mark").getBoundingClientRect();
+          return [{ id: "viewport-mark", kind: "outline", space: "viewport", rect: { x: r.left - 4, y: r.top - 4, width: r.width + 8, height: r.height + 8 }, label: "viewport space" }];
+        },
+        handle: () => [
+          { id: "handle-line", kind: "guide", axis: "x", at: guideX, label: "drag me", style: "solid" },
+          {
+            id: "handle",
+            kind: "handle",
+            label: "Move the vertical guide",
+            point: { x: guideX, y: 14 },
+            onDrag: ({ point }) => {
+              guideX = Math.max(0, Math.min(world.offsetWidth, point.x));
+              overlay.update("handle-line", { at: guideX });
+              overlay.update("handle", { point: { x: guideX, y: 14 } });
+            },
+            onActivate: () => {
+              guideX = (guideX + 40) % 880;
+              overlay.update("handle-line", { at: guideX });
+              overlay.update("handle", { point: { x: guideX, y: 14 } });
+            },
+          },
+        ],
+      };
+      let guideX = 600;
+      for (const [name, make] of Object.entries(toggles)) {
+        $(name).onclick = () => {
+          const on = $(name).getAttribute("aria-pressed") !== "true";
+          $(name).setAttribute("aria-pressed", String(on));
+          for (const annotation of make()) {
+            if (on) overlay.show(annotation);
+            else overlay.remove(annotation.id);
+          }
+        };
+      }
+
+      // A gesture: a preview that exists only until it is committed or cancelled.
+      let session = null;
+      $("begin").onclick = () => {
+        session?.cancel();
+        session = overlay.session("gesture");
+        session.show({ id: "gesture-preview", kind: "preview", rect: { x: 560, y: 260, width: 140, height: 90 }, label: "gesture" });
+        session.show({ id: "gesture-invalid", kind: "invalid", rect: { x: 560, y: 360, width: 140, height: 60 } });
+      };
+      $("commit").onclick = () => session?.commit();
+      $("cancel").onclick = () => session?.cancel();
+      $("clear").onclick = () => {
+        overlay.clear();
+        for (const button of document.querySelectorAll("nav [aria-pressed]")) if (toggles[button.id]) button.setAttribute("aria-pressed", "false");
+      };
+      $("close-b").onclick = () => wm.close("b");
+      $("dispose").onclick = () => overlay.dispose();
+
+      // ---------------------------------------------------------------- stage: zoom, direction, size
+      $("zoom").oninput = (event) => {
+        zoom = Number(event.target.value);
+        world.style.transform = `scale(${zoom})`;
+        overlay.refresh();
+      };
+      $("rtl").onclick = () => {
+        const on = $("rtl").getAttribute("aria-pressed") !== "true";
+        $("rtl").setAttribute("aria-pressed", String(on));
+        world.setAttribute("dir", on ? "rtl" : "ltr");
+        wm.dispatch({ type: "config/set", direction: on ? "rtl" : "ltr" });
+      };
+      $("narrow").onclick = () => {
+        const on = $("narrow").getAttribute("aria-pressed") !== "true";
+        $("narrow").setAttribute("aria-pressed", String(on));
+        world.style.width = on ? "620px" : "900px";
+      };
+
+      // ---------------------------------------------------------------- readout
+      const list = $("list");
+      const show = () => {
+        list.textContent = overlay.closed
+          ? "layer disposed"
+          : overlay.annotations.map((a) => `${a.id} ${a.kind}${a.session ? ` [${a.session}]` : ""} ${a.rect ? [a.rect.x, a.rect.y, a.rect.width, a.rect.height].map(Math.round).join(",") : "unresolved"}`).join("\n") || "no annotations";
+      };
+      new MutationObserver(show).observe(overlay.element, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+      wm.subscribe(show);
+      show();
+    </script>
+  </body>
+</html>
