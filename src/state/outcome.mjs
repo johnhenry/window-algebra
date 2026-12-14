@@ -1,0 +1,115 @@
+/**
+ * Result contract shared by `update`, `batch` and the manager: `{ ok, outcome, state, events, effects }`.
+ *
+ * - `outcome` is `applied`, `adjusted` (accepted, but a requested value was changed), `unchanged` or
+ *   `rejected`; `ok` is `outcome !== "rejected"`.
+ * - A rejection carries `reason` (the stable, specific machine code) and `category` (a coarse class).
+ * - An accepted result carries `edits`: `{ path, requested, accepted }` per geometry value asked for.
+ * - `change` (opt-in) is the typed summary: a `diffStates` diff plus requested/adjusted/affected windows
+ *   and which command touched what.
+ *
+ * Pure: no DOM, timers or randomness.
+ */
+import { diffStates, same } from "./diff.mjs";
+
+const TARGETS = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split"]);
+const VALUES = new Set(["unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone"]);
+const EXACT = { "unknown-command": "unknown-command", "handler-threw": "extension-failed", "foreign-reference": "foreign-reference", "duplicate-id": "duplicate-id" };
+
+/** The stable failure class for a rejection `reason` (an event's own `category` wins). Anything else is a `policy` refusal. */
+export const failureCategory = (reason, explicit) => {
+  if (typeof explicit === "string") return explicit;
+  if (typeof reason !== "string") return "policy";
+  if (EXACT[reason]) return EXACT[reason];
+  if (/^(invalid|missing)-/.test(reason) || VALUES.has(reason)) return "invalid-input";
+  if (TARGETS.has(reason)) return "unknown-target";
+  return "policy";
+};
+
+export const isRejection = (event) => event?.type === "command/rejected";
+
+/** Keep the last effect of each type (one render, the final focus). */
+export const dedupeEffects = (effects) => {
+  const seen = new Set();
+  const out = [];
+  for (let i = effects.length - 1; i >= 0; i--) {
+    const key = effects[i].type;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.unshift(effects[i]);
+  }
+  return out;
+};
+
+const isAdjusted = (edit) => !Object.is(edit.requested, edit.accepted);
+
+/** One edit: what was asked for and what was accepted, for `field` of window `id`. */
+export const edit = (id, field, requested, accepted) => ({ path: `${id}.${field}`, id, field, requested, accepted });
+
+const idsOf = (command, before, after) => {
+  const out = [];
+  for (const key of ["id", "target"]) {
+    const value = command?.[key];
+    if (typeof value === "string" && (Object.hasOwn(before.windows, value) || Object.hasOwn(after.windows, value)) && !out.includes(value)) out.push(value);
+  }
+  return out;
+};
+
+const touched = (diff) => [...diff.windows.added, ...diff.windows.removed, ...Object.keys(diff.windows.changed)];
+const sorted = (set) => [...set].sort();
+
+/**
+ * The typed change summary for one or more steps (`{ command, result, before, after }`).
+ * `requested`: windows a command names (`id`, `target`). `adjusted`: windows whose accepted geometry
+ * differs from the request. `affected`: windows that changed without being named. `steps` is the
+ * provenance: per command, what it named and what it touched; `provenance` inverts that per window.
+ */
+export const summarize = (before, entries, after) => {
+  const diff = diffStates(before, after);
+  const requested = new Set();
+  const adjusted = new Set();
+  const steps = [];
+  const provenance = {};
+  for (const entry of entries) {
+    const named = idsOf(entry.command, entry.before, entry.after);
+    const stepDiff = entry.before === entry.after ? null : diffStates(entry.before, entry.after);
+    const touchedIds = stepDiff ? touched(stepDiff) : [];
+    for (const id of named) requested.add(id);
+    for (const e of entry.result.edits ?? []) if (isAdjusted(e) && e.id !== undefined) adjusted.add(e.id);
+    for (const id of new Set([...named, ...touchedIds])) (provenance[id] ??= []).push(entry.index);
+    steps.push({ index: entry.index, type: entry.command?.type, requested: named, affected: touchedIds.filter((id) => !named.includes(id)).sort() });
+  }
+  return {
+    diff,
+    context: { requested: sorted(requested), adjusted: sorted(adjusted), affected: sorted(touched(diff).filter((id) => !requested.has(id))), steps, provenance },
+  };
+};
+
+/** A rejection as a full result. */
+export const reject = (state, command, reason, options, extra = {}) => {
+  const event = { type: "command/rejected", command: command?.type, id: command?.id, reason };
+  const result = { ok: false, outcome: "rejected", state, events: [event], effects: [], reason, category: failureCategory(reason), ...extra };
+  if (options?.context) result.change = summarize(state, [{ index: 0, command, result, before: state, after: state }], state);
+  return result;
+};
+
+/**
+ * Turn a handler's raw `{ state, events, effects, edits? }` into a result: a `command/rejected` event makes it
+ * rejected (state untouched, no effects), an equal state is returned as the same reference, and an edit whose
+ * accepted value differs from the request makes it `adjusted`.
+ */
+export const finish = (before, command, out, options) => {
+  const events = out.events ?? [];
+  const rejection = events.find(isRejection);
+  let result;
+  if (rejection) {
+    result = { ok: false, outcome: "rejected", state: before, events, effects: [], reason: rejection.reason, category: failureCategory(rejection.reason, rejection.category) };
+  } else {
+    const state = out.state === before || same(before, out.state) ? before : out.state;
+    const edits = out.edits ?? [];
+    const outcome = edits.some(isAdjusted) ? "adjusted" : state === before ? "unchanged" : "applied";
+    result = { ok: true, outcome, state, events, effects: dedupeEffects(out.effects ?? []), edits };
+  }
+  if (options?.context) result.change = summarize(before, [{ index: 0, command, result, before, after: result.state }], result.state);
+  return result;
+};

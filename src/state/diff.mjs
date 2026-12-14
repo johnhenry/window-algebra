@@ -5,7 +5,7 @@
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-const same = (a, b) => {
+export const same = (a, b) => {
   if (Object.is(a, b)) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;

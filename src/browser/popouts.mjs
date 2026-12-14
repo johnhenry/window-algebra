@@ -98,9 +98,13 @@ export const attachPopouts = ({ wm, renderer, surfaceFor, open } = {}) => {
   const popups = new Map(); // id -> { popup, element, surface, detach() }
 
   const rejection = (reason, id) => ({
+    ok: false,
+    outcome: "rejected",
     state: wm.getState(),
     events: [{ type: "command/rejected", command: "window/pop-out", id, reason }],
     effects: [],
+    reason,
+    category: reason === "unknown-window" ? "unknown-target" : "policy",
   });
 
   const titleOf = (id) => {
@@ -152,7 +156,7 @@ export const attachPopouts = ({ wm, renderer, surfaceFor, open } = {}) => {
     const state = wm.getState();
     const win = state.windows[id];
     if (!win) return rejection("unknown-window", id);
-    if (win.status === "popped-out" || popups.has(id)) return { state, events: [], effects: [] };
+    if (win.status === "popped-out" || popups.has(id)) return { ok: true, outcome: "unchanged", state, events: [], effects: [], edits: [] };
 
     // Dry-run first: never open a real popup for a command that would be
     // refused anyway (unknown window, a modal blocking it, ...).

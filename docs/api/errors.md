@@ -14,7 +14,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 
 | Where | Shape |
 | --- | --- |
-| `update` / `wm.dispatch` / `wm.simulate` | `{ state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [] }` |
+| `update` / `wm.dispatch` / `wm.simulate` | `{ ok: false, outcome: "rejected", state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [], reason, category }` |
+| `batch` / `wm.transaction` / `wm.batch` | the same, plus `failed: { index, command, reason, category }` and `steps`; the original state, no effects |
 | `wm.load` | returns `null`; subscribers get `state/load-rejected { reason, version? }` |
 | `migrate` | `{ ok: false, state: null, reason, version? }` |
 | `validate` (layout trees) | `{ ok: false, errors: [{ path, message }] }` |
@@ -23,6 +24,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `matchRules` | an uncompilable `titleRegex` simply doesn't match |
 
 ## Every rejection reason
+
+`reason` is the stable machine code. `category` groups it: `invalid-input` (`invalid-command`, `invalid-id`, `missing-*`, `invalid-*`, and the unknown enum values `unknown-layer`, `unknown-layout`, `unknown-mode`, `unknown-role`, `unknown-status`, `unknown-zone`), `unknown-target` (`unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`), `foreign-reference`, `unknown-command`, `duplicate-id`, `extension-failed` (`handler-threw`) and `policy` (everything else: `blocked`, `not-draggable`, `not-tiled`, ...). An extension's `command/rejected` event may carry its own `category`. The coarse names match Constrain's where the meaning is the same.
 
 | Reason | Commands (or source) |
 | --- | --- |

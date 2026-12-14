@@ -20,6 +20,7 @@ import { dropHandlers, swapWindows, DRAG_MODES, isDroppable } from "./drops.mjs"
 import { matchRules, validRules, foldRuleSets, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
+import { finish, reject, edit } from "./outcome.mjs";
 
 const RENDER = Object.freeze({ type: "render" });
 
@@ -287,19 +288,11 @@ const applyRulePatch = (win, patch, command) => {
   return next;
 };
 
-const merge = (a, b) => result(b.state, [...a.events, ...b.events], [...a.effects, ...b.effects]);
+/** Requested versus accepted geometry for the fields a command set. */
+const geometryEdits = (id, command, placement) =>
+  ["x", "y", "width", "height"].filter((key) => command[key] !== undefined && command[key] !== null).map((key) => edit(id, key, command[key], placement[key]));
 
-const dedupeEffects = (effects) => {
-  const seen = new Set();
-  const out = [];
-  for (let i = effects.length - 1; i >= 0; i--) {
-    const key = effects[i].type;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.unshift(effects[i]);
-  }
-  return out;
-};
+const merge = (a, b) => result(b.state, [...a.events, ...b.events], [...a.effects, ...b.effects]);
 
 const handlers = {
   "window/create"(state, command) {
@@ -447,7 +440,8 @@ const handlers = {
     if (!win) return rejected(state, command, "unknown-window");
     if (!optional(command.x, isCoordinate) || !optional(command.y, isCoordinate)) return rejected(state, command, "invalid-geometry");
     const placement = { ...win.placement, x: command.x ?? win.placement.x, y: command.y ?? win.placement.y };
-    return result(setWindow(state, win.id, { placement }), [{ type: "window/moved", id: win.id, placement }], [RENDER]);
+    const edits = ["x", "y"].filter((key) => command[key] !== undefined).map((key) => edit(win.id, key, command[key], placement[key]));
+    return { ...result(setWindow(state, win.id, { placement }), [{ type: "window/moved", id: win.id, placement }], [RENDER]), edits };
   },
 
   "window/resize"(state, command) {
@@ -468,7 +462,7 @@ const handlers = {
     };
     // One event, even when `x`/`y` changed too (a mixed edit, a resize from a left or top edge): its `placement`
     // is the whole new placement, position included. Emitting `window/moved` as well would double-notify drags.
-    return result(setWindow(state, win.id, { placement }), [{ type: "window/resized", id: win.id, placement }], [RENDER]);
+    return { ...result(setWindow(state, win.id, { placement }), [{ type: "window/resized", id: win.id, placement }], [RENDER]), edits: geometryEdits(win.id, command, placement) };
   },
 
   "window/set-mode"(state, command) {
@@ -502,7 +496,7 @@ const handlers = {
     let next = setWindow(state, win.id, { mode: "floating", placement });
     next = bspDrop(next, win.workspace, win.id);
     next = raiseInStack(next, win.id);
-    return result(next, [{ type: "window/detached", id: win.id, placement }], [RENDER]);
+    return { ...result(next, [{ type: "window/detached", id: win.id, placement }], [RENDER]), edits: geometryEdits(win.id, command, placement) };
   },
 
   "window/toggle-floating"(state, command) {
@@ -1372,26 +1366,30 @@ export const COMMANDS = Object.freeze(Object.keys(handlers));
 
 /**
  * Apply one command. Unknown commands are rejected, never thrown.
- * `extensions` may add or override handlers: { "my/command": (state, cmd) => ({ state, events, effects }) }.
+ * `extensions` may add or override handlers: { "my/command": (state, cmd) => ({ state, events, effects, edits? }) }.
+ * `options.context` adds the typed `change` summary (a `diffStates` diff plus requested/adjusted/affected windows).
+ *
+ * The result is `{ ok, outcome, state, events, effects, edits }` (accepted) or
+ * `{ ok: false, outcome: "rejected", state, events, effects: [], reason, code }`; see `outcome.mjs`.
  */
-export const update = (state, command, extensions) => {
+export const update = (state, command, extensions, options) => {
   if (!command || typeof command.type !== "string") {
-    return rejected(state, { type: String(command?.type) }, "invalid-command");
+    return reject(state, { type: String(command?.type) }, "invalid-command", options);
   }
   const handler = extensions?.[command.type] ?? handlers[command.type];
-  if (!handler) return rejected(state, command, "unknown-command");
-  if (hasNonStringName(command) || hasReservedName(command)) return rejected(state, command, "invalid-id");
+  if (!handler) return reject(state, command, "unknown-command", options);
+  if (hasNonStringName(command) || hasReservedName(command)) return reject(state, command, "invalid-id", options);
   if (handler === extensions?.[command.type]) {
     // An extension handler is user code: a throw (or a result that is not `{ state, ... }`) becomes a rejection.
     try {
       const out = handler(state, command);
-      return result(out.state, out.events ?? [], dedupeEffects(out.effects ?? []));
+      if (out === null || typeof out !== "object" || out.state === null || typeof out.state !== "object") throw new TypeError("handler result");
+      return finish(state, command, out, options);
     } catch {
-      return rejected(state, command, "handler-threw");
+      return reject(state, command, "handler-threw", options);
     }
   }
-  const out = handler(state, command);
-  return result(out.state, out.events ?? [], dedupeEffects(out.effects ?? []));
+  return finish(state, command, handlers[command.type](state, command), options);
 };
 
 /** `update` returning only the next state. */

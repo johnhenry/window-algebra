@@ -220,17 +220,111 @@ export function migrate(state: unknown): MigrationResult;
 export const MIGRATIONS: Readonly<Record<number, (state: any) => any>>;
 
 // ------------------------------------------------------------------ update
-export interface UpdateResult {
-  /** The next state; the same reference when nothing changed. */
+/** `applied`: changed as asked. `adjusted`: accepted, but a requested value was changed (clamped). `unchanged`: nothing differs. */
+export type EditOutcome = "applied" | "adjusted" | "unchanged";
+/**
+ * The coarse class of a rejection `reason`. `reason` is the stable machine code (`unknown-window`, `invalid-geometry`, ...);
+ * `category` groups them. An extension may set its own `category` on its `command/rejected` event.
+ */
+export type FailureCategory = "invalid-input" | "unknown-target" | "foreign-reference" | "unknown-command" | "duplicate-id" | "extension-failed" | "policy";
+/** One requested value and the one accepted. `path` is `"<window id>.<field>"`; `requested !== accepted` means the value was adjusted. */
+export interface EditEffect {
+  path: string;
+  requested: unknown;
+  accepted: unknown;
+  /** The window id and the placement field (`x`, `y`, `width`, `height`) `path` names. */
+  id?: string;
+  field?: string;
+}
+/** Per-command provenance inside a change summary. */
+export interface ChangeStep {
+  index: number;
+  type: string | undefined;
+  /** Windows the command names (`id`, `target`). */
+  requested: string[];
+  /** Other windows it changed. */
+  affected: string[];
+}
+export interface ChangeContext {
+  /** Windows named by a command (`id`, `target`), sorted. A rejected or no-op request still names its windows. */
+  requested: string[];
+  /** Windows whose accepted geometry differs from the request. */
+  adjusted: string[];
+  /** Windows that changed without being named. */
+  affected: string[];
+  /** One entry per command, in order. */
+  steps: ChangeStep[];
+  /** For each window, the indices of the commands (in `steps`) that named or changed it. */
+  provenance: Record<string, number[]>;
+}
+/** The opt-in change summary (`{ context: true }`): a `diffStates` diff, empty for a no-op or a rejection, plus who asked for what. */
+export interface ChangeSummary {
+  diff: StateDiff;
+  context: ChangeContext;
+}
+/** Options for `update`, `batch`, `wm.dispatch` and `wm.simulate`. */
+export interface ResultOptions {
+  /** Attach `change`. Costs a state snapshot and diff, so it is off by default; keep it out of drag loops. */
+  context?: boolean;
+}
+/** An accepted command (`ok: true`). */
+export interface Succeeded {
+  ok: true;
+  outcome: EditOutcome;
+  /** The next state; the same reference when `outcome` is `unchanged` (or when an adjusted request left it equal). */
   state: State;
   events: UpdateEvent[];
   effects: Effect[];
+  /** Requested versus accepted values (geometry commands; empty otherwise). */
+  edits: EditEffect[];
+  change?: ChangeSummary;
 }
+/** A refused command (`ok: false`): the state is the one passed in, there are no effects, and `events` holds the `command/rejected` event. */
+export interface Rejected {
+  ok: false;
+  outcome: "rejected";
+  state: State;
+  events: UpdateEvent[];
+  effects: [];
+  /** The stable machine code (also the `command/rejected` event's `reason`). */
+  reason: string;
+  category: FailureCategory | (string & {});
+  message?: string;
+  detail?: unknown;
+  change?: ChangeSummary;
+}
+export type UpdateResult = Succeeded | Rejected;
+
+/** What one command of a batch or transaction did. */
+export type BatchStep<C extends { type: string } = Command> = { index: number; command: C } & (
+  | { ok: true; outcome: EditOutcome; edits: EditEffect[] }
+  | { ok: false; outcome: "rejected"; reason: string; category: string }
+);
+/** The command that failed a batch or transaction. */
+export interface BatchFailure<C extends { type: string } = Command> {
+  index: number;
+  command: C;
+  reason: string;
+  category: string;
+}
+export type BatchSucceeded<C extends { type: string } = Command> = Succeeded & { steps: BatchStep<C>[] };
+/** A failed batch: the original `state`, no `effects`, and the `command/rejected` event of `failed`. */
+export type BatchRejected<C extends { type: string } = Command> = Rejected & { failed: BatchFailure<C>; steps: BatchStep<C>[] };
+export type BatchResult<C extends { type: string } = Command> = BatchSucceeded<C> | BatchRejected<C>;
+/**
+ * Apply commands in order, all or nothing, each validated against the state the previous one produced.
+ * On a rejection the original state comes back, effects are dropped and `failed` names the command (later commands do not run).
+ */
+export function batch(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers, options?: ResultOptions): BatchResult;
+export function batch<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>, options?: ResultOptions): BatchResult<Command | C>;
+export function batch<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never, options?: ResultOptions): BatchResult<Command | C>;
 /** What a handler returns: the next state, plus optional events and effects. A throw becomes a `handler-threw` rejection. */
 export interface HandlerResult {
   state: State;
   events?: Event[];
   effects?: Effect[];
+  /** Requested versus accepted values; an entry with `requested !== accepted` makes the outcome `adjusted`. */
+  edits?: EditEffect[];
 }
 /** An extension handler: overrides (or adds) a command. `C` is the command it receives (default: any). */
 export type CommandHandler<C = any> = (state: State, command: C) => HandlerResult;
@@ -276,11 +370,11 @@ export function defineHandlers<const H extends HandlersFor<H>>(handlers: H & Key
 export type CustomOnly<C extends { type: string }> = [Extract<C["type"], CommandType>] extends [never] ? unknown : never;
 
 /** Apply one command. Unknown commands are rejected, never thrown. */
-export function update(state: State, command: Command, extensions?: LooseHandlers): UpdateResult;
+export function update(state: State, command: Command, extensions?: LooseHandlers, options?: ResultOptions): UpdateResult;
 /** A custom command: the `extensions` must hold a handler for it, typed to its payload. */
-export function update<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): UpdateResult;
+export function update<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>, options?: ResultOptions): UpdateResult;
 /** A custom command with a loosely typed registry (`Record<string, CommandHandler>`). */
-export function update<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): UpdateResult;
+export function update<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never, options?: ResultOptions): UpdateResult;
 /** `update(...).state`. */
 export function reduce(state: State, command: Command, extensions?: LooseHandlers): State;
 export function reduce<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): State;
@@ -519,7 +613,13 @@ export interface Renderer {
   measure?(): Record<string, Rect>;
 }
 export type Scheduler = (task: () => void) => void;
-export type Listener<C extends { type: string } = Command> = (state: State, events: Event[], command: C | null) => void;
+/** A transaction or batch as the subscriber's `command`: one notification for the whole step. */
+export interface TransactionCommand<C extends { type: string } = Command> {
+  type: "transaction";
+  name?: string;
+  commands: C[];
+}
+export type Listener<C extends { type: string } = Command> = (state: State, events: Event[], command: C | TransactionCommand<C> | null) => void;
 
 /** The object form of the manager's `history` option. */
 export interface HistoryOptions<C extends { type: string } = never> {
@@ -563,6 +663,8 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
   onEffect?: (effect: Effect, wm: WindowManager<C>) => void;
   /** Called once per `command/rejected` event a dispatch produces, after subscribers are notified. */
   onRejected?: (rejection: Extract<Event, { type: "command/rejected" }>, command: Command | C, wm: WindowManager<C>) => void;
+  /** Titles for custom command types, used by `undoLabel` and `redoLabel` (built-ins use the palette catalog). */
+  catalog?: Record<string, { title: string }>;
 }
 
 declare const windowRefBrand: unique symbol;
@@ -591,14 +693,54 @@ export type ResizePatch = Partial<Size>;
 /** A mixed position and size change, applied as one command: any `Partial<Rect>` is a valid patch (and `x`/`y` may also be `"center"`), as in constrain#14. */
 export type EditPatch = Partial<Point<number | "center"> & Size>;
 
+export interface StagedOptions extends ResultOptions {
+  /** Stage on this state instead of the manager's (`simulate` only). */
+  state?: State;
+}
+export interface TransactionOptions extends ResultOptions {
+  /** The undo and redo label of the step (1 to 128 characters). */
+  name?: string;
+}
+/** What a staged manager does not offer: history, subscriptions, rendering and nested runs. */
+export type StagedUnavailable =
+  | "subscribe" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
+  | "transaction" | "batch" | "simulate" | "dispatch" | "render" | "setRenderer" | "measure" | "measureOutput" | "rect" | "present"
+  | "log" | "origin" | "drops" | "extensions";
+/**
+ * The manager a `simulate(fn)`/`transaction(fn)` callback receives: the same command methods, applied to a staged state.
+ * A rejected step is returned (it fails the run; the callback may carry on). It stops working when the callback returns.
+ */
+export interface StagedManager<C extends { type: string } = never> extends Omit<WindowManager<C>, StagedUnavailable> {
+  dispatch(command: Command | C): UpdateResult;
+  /** A dry run of one command against the staged state (or `state`). */
+  simulate(command: Command | C, state?: State, options?: ResultOptions): UpdateResult;
+}
+
 /** The imperative facade: `wm.focus("editor")` ergonomics over the pure core. */
 export interface WindowManager<C extends { type: string } = never> {
   getState(): State;
   readonly state: State;
   /** Run a command: history, log, render and notification included. */
-  dispatch(command: Command | C): UpdateResult;
-  /** A dry run: what `dispatch` would return, without doing it. */
-  simulate(command: Command | C, state?: State): UpdateResult;
+  dispatch(command: Command | C, options?: ResultOptions): UpdateResult;
+  /** A dry run: what `dispatch` would return, without doing it (an alternate `state` may be given). */
+  simulate(command: Command | C, state?: State, options?: ResultOptions): UpdateResult;
+  /**
+   * A dry run of several steps: `fn` receives a staged manager, nothing is committed (no notification, render, effect,
+   * history or state change). The same callback may run as `transaction`. Synchronous only; throws are rethrown.
+   */
+  simulate(fn: (staged: StagedManager<C>) => unknown, options?: StagedOptions): BatchResult<Command | C>;
+  /**
+   * Run `fn` on a staged manager and keep the result atomically: one undo step (named `options.name`), one render, one
+   * notification. If any step is rejected nothing is kept (state, history and log are untouched) and `failed` names the first
+   * rejected command. Synchronous only: async callbacks, nesting, and use of the staged manager after it returns throw `TypeError`.
+   */
+  transaction(fn: (staged: StagedManager<C>) => unknown, options?: TransactionOptions): BatchResult<Command | C>;
+  /** `transaction` for a list of commands; stops at the first rejection. */
+  batch(commands: ReadonlyArray<Command | C>, options?: TransactionOptions): BatchResult<Command | C>;
+  /** The name of the step `undo()` would take back: a transaction's `name`, else the command catalog title; `null` when there is none. */
+  readonly undoLabel: string | null;
+  /** The name of the step `redo()` would bring back, or `null`. */
+  readonly redoLabel: string | null;
   readonly drops: DropRegistry;
   readonly extensions: Extensions | undefined;
   subscribe(listener: Listener<Command | C>): () => void;
