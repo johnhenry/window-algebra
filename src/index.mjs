@@ -49,6 +49,22 @@ export * from "./layouts/index.mjs";
 
 // Geometry and interaction (pure)
 export * as geometry from "./geometry/rect.mjs";
+export {
+  placementOf,
+  resolvePlacement,
+  windowGeometry,
+  physicalEdge,
+  logicalEdge,
+  physicalEdges,
+  logicalEdges,
+  mirrorInline,
+  toLogicalRect,
+  toPhysicalRect,
+  createCoordinateSpaces,
+  COORDINATE_SPACES,
+  STAGE_SPACE,
+  GEOMETRY_UNAVAILABLE_REASONS,
+} from "./geometry/space.mjs";
 export { positionPopup, SIDES as POPUP_SIDES } from "./geometry/positioner.mjs";
 export { createDrag, updateDrag, createResize, updateResize, updateRatio, EDGES } from "./interaction/drag.mjs";
 export { createPinch, updatePinch, swipeOf, PINCH_MIN_SIZE } from "./interaction/pinch.mjs";
@@ -70,6 +86,7 @@ export {
 } from "./state/create.mjs";
 export { migrate, MIGRATIONS } from "./state/migrate.mjs";
 export { update, reduce, replay, COMMANDS } from "./state/update.mjs";
+export { defineHandlers } from "./state/handlers.mjs";
 export { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
 export { MODIFIERS, MODIFIER_TYPES, withModifiers, suppressesGaps, applyModifiersToOps, validModifiers } from "./state/modifiers.mjs";
 export {

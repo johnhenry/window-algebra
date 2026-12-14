@@ -444,7 +444,7 @@ describe("config.bounds: an unbounded canvas", () => {
       const renderer = createDomRenderer({ root, document: doc, anchorFallback: false, coordinates: world.coordinates });
       const wm = createWindowManager({ state: createState({ layout: { type: "columns" }, config }), renderer });
       for (const id of ["a", "b", "c", "d"]) wm.create({ id });
-      wm.resize("b", 100, 40);
+      wm.resize("b", { width: 100, height: 40 });
       ["a", "b", "c", "d"].forEach((id, i) => (renderer.elementFor(id).rect = world.clientRect({ x: i * 100, y: 0, width: 100, height: 100 })));
       const bar = doc.createElement("header");
       bar.setAttribute("data-wm-handle", "move");

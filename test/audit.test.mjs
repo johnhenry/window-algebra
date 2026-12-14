@@ -206,7 +206,7 @@ describe("7: undo, redo and load re-sync focus", () => {
     const effects = [];
     const wm = createWindowManager({ history: true, onEffect: (effect) => effects.push(effect) });
     wm.create({ id: "a" });
-    wm.resize("a", 300, 200);
+    wm.resize("a", { width: 300, height: 200 });
     effects.length = 0;
     wm.undo();
     assert.deepEqual(effects, []);

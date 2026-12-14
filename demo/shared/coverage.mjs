@@ -187,6 +187,8 @@ export const CHECKLIST = [
     ["positioner-slide", "slide: translates back into the stage without resizing"],
     ["positioner-resize", "resize: shrinks to fit the stage, anchored edge held fixed"],
     ["positioner-gravity", "gravity: which way the popup grows from its attach point, independent of side"],
+    ["resolved-geometry", "wm.rect / wm.placement: a window's numeric rectangle (measured or from its placement) or the explicit reason there is none"],
+    ["geometry-edits", "wm.move / wm.resize / wm.edit take object patches; omitted fields are preserved and a mixed edit is one command"],
   ]),
   ...items("Accessibility", [
     ["aria-window", "windows as labelled regions: role=group, aria-label = title"],
@@ -365,7 +367,7 @@ export const PAGES = [
       "drag-move", "resize-edges", "roles", "styleOf", "createDomRenderer", "destroy", "createWindowManager", "attachInput", "px",
       "window/toggle-floating", "size-hints", "tiled-aspect-ratio",
       "anchor-positioner-css", "anchor-positioner-fallback", "positionPopup", "positioner-flip", "positioner-slide",
-      "positioner-resize", "positioner-gravity",
+      "positioner-resize", "positioner-gravity", "resolved-geometry", "geometry-edits",
     ],
   },
   {

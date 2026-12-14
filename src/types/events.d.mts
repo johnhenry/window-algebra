@@ -60,7 +60,8 @@ export type RejectionReason =
   | "drag-disabled"
   | "zone-disabled"
   | "too-small"
-  | "blocked";
+  | "blocked"
+  | "foreign-reference";
 
 /** Why `wm.load` (or `migrate`) refused a state. */
 export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path";

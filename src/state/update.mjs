@@ -466,9 +466,9 @@ const handlers = {
       x: command.x ?? win.placement.x,
       y: command.y ?? win.placement.y,
     };
-    return result(setWindow(state, win.id, { placement }), [{ type: "window/resized", id: win.id, placement }], [
-      RENDER,
-    ]);
+    // One event, even when `x`/`y` changed too (a mixed edit, a resize from a left or top edge): its `placement`
+    // is the whole new placement, position included. Emitting `window/moved` as well would double-notify drags.
+    return result(setWindow(state, win.id, { placement }), [{ type: "window/resized", id: win.id, placement }], [RENDER]);
   },
 
   "window/set-mode"(state, command) {
@@ -1360,6 +1360,11 @@ function setStatus(state, command, status) {
  * names are refused up front.
  */
 const NAME_FIELDS = ["id", "target", "to", "parent", "workspace", "output", "fallback"];
+/** An id-bearing field that is present but not a string: refused, never coerced through `toString`. */
+const badName = (value, strict) => value !== undefined && value !== null && typeof value !== "string" && (strict || typeof value === "object" || typeof value === "function");
+/** `id` and `target` must be strings; `parent` and `anchor.to` must not be objects (a bad primitive there is `unknown-parent`). */
+const hasNonStringName = (command) =>
+  badName(command.id, true) || badName(command.target, true) || badName(command.parent, false) || badName(command.anchor?.to, false);
 const hasReservedName = (command) => NAME_FIELDS.some((field) => typeof command[field] === "string" && command[field] in Object.prototype);
 
 /** Names of all built-in commands. */
@@ -1375,7 +1380,7 @@ export const update = (state, command, extensions) => {
   }
   const handler = extensions?.[command.type] ?? handlers[command.type];
   if (!handler) return rejected(state, command, "unknown-command");
-  if (hasReservedName(command)) return rejected(state, command, "invalid-id");
+  if (hasNonStringName(command) || hasReservedName(command)) return rejected(state, command, "invalid-id");
   if (handler === extensions?.[command.type]) {
     // An extension handler is user code: a throw (or a result that is not `{ state, ... }`) becomes a rejection.
     try {

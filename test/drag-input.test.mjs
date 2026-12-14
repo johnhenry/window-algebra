@@ -229,7 +229,7 @@ describe("floating drags coalesce into one history step", () => {
   const floating = () => {
     const t = setup({ windows: ["a"] });
     t.wm.setMode("a", "floating");
-    t.wm.move("a", 10, 10);
+    t.wm.move("a", { x: 10, y: 10 });
     return t;
   };
 
@@ -343,7 +343,7 @@ describe("tiled ↔ floating", () => {
 
   test("dragging a tiled window with the modifier detaches it at the pointer: one window/detach, one undo step", () => {
     const t = setup();
-    t.wm.resize("b", 100, 40); // its floating size (requested geometry), used when it detaches
+    t.wm.resize("b", { width: 100, height: 40 }); // its floating size (requested geometry), used when it detaches
     t.down(t.bars.b, 150, 10); // grab b's title bar 50px in, 10px down
     t.move(160, 10);
     t.root.dispatch("pointermove", { clientX: 250, clientY: 60, pointerId: 1, ...shift });
@@ -391,7 +391,7 @@ describe("tiled ↔ floating", () => {
   test("a floating window dragged onto a tiled one with the modifier tiles there: moves + drop are one undo step", () => {
     const t = setup({ windows: ["a", "b", "c", "f"] });
     t.wm.setMode("f", "floating");
-    t.wm.move("f", 10, 10);
+    t.wm.move("f", { x: 10, y: 10 });
     t.chrome();
     t.renderer.elementFor("f").rect = { left: 10, top: 10, width: 80, height: 40 };
     const before = t.wm.getState();
@@ -428,7 +428,7 @@ describe("tiled ↔ floating", () => {
   test("Escape during a floating drag puts the window back in the same undo step", () => {
     const t = setup({ windows: ["a", "f"] });
     t.wm.setMode("f", "floating");
-    t.wm.move("f", 10, 10);
+    t.wm.move("f", { x: 10, y: 10 });
     t.chrome();
     const logBefore = t.wm.log.length;
     t.down(t.bars.f, 20, 20);
@@ -493,7 +493,7 @@ describe("across workspaces", () => {
   test("a floating window keeps its placement and moves in one undo step; crossWorkspace: false ignores targets", () => {
     const t = withTabs({ windows: ["a", "f"] });
     t.wm.setMode("f", "floating");
-    t.wm.move("f", 10, 10);
+    t.wm.move("f", { x: 10, y: 10 });
     t.chrome();
     const before = t.wm.getState();
     t.down(t.bars.f, 20, 20);

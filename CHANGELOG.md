@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migration guide with before/after examples and the first-party consumer audit: [docs/migration/0.2.0.md](docs/migration/0.2.0.md). The version is not bumped here; the release PR does that. (#21, #22, #23, #24.) Introduced in e366d82.
+
+### Changed (breaking)
+
+- **`wm.move(id, { x?, y? }, meta?)` and `wm.resize(id, { width?, height? }, meta?)` replace the positional forms (#22).** Omitted fields are preserved. The old `wm.move(id, x, y)` / `wm.resize(id, width, height)` throw a `TypeError` that names the migration guide. The commands (`window/move`, `window/resize`), `simulate(command, state?)`, saved logs and `STATE_VERSION` are unchanged. Mallory (`^0.1.4`) has no call sites to change: it dispatches the commands.
+
+### Added
+
+- **`wm.edit(id, { x?, y?, width?, height? }, meta?)` (#22).** One atomic command for a mixed change (`window/move` when no size field is present, otherwise `window/resize`): one event, log entry, undo step and notification, native size limits applied. An empty patch is a no-op (no command, history or notification); an unknown field or non-object patch throws `TypeError`; an invalid value is an `invalid-geometry` rejection that changes nothing. `"center"` is kept as a request. New types `MovePatch`, `ResizePatch`, `EditPatch`.
+- **Window references (#23).** `wm.ref(id)` returns the same frozen, manager-owned object for an id; `wm.refs` lists the live windows' references. `ref.id`, `ref.exists` and `ref.window` (looked up live, never a retained record). Every window-taking manager method accepts an id or a reference; the log, history and serialized commands keep plain ids. A reference follows its id through updates, close, re-creation, undo/redo and `load`; another manager's reference is refused as `command/rejected` with the new reason `foreign-reference`. New types `WindowRef`, `WindowTarget`.
+- **Geometry vocabulary and resolved geometry (#21).** `Point<T = number>`, `Size<T = number>`, `Rect<T = number>` (aligned with johnhenry/constrain#14) and `Insets<T = number>`; `Placement` is now `Point<Coordinate> & Size` (the same shape as before). New pure functions: `placementOf`, `resolvePlacement`, `windowGeometry` (a discriminated `ResolvedRect`: `{ ok: true, rect, source, space }`, or `{ ok: false, reason }` for `unknown-window`, `not-shown`, `tiled`, `css-positioned`, `css-placement`, `no-stage`), plus `wm.placement(id)` and `wm.rect(id, { stage }?)`. Physical versus logical edges (`physicalEdge`, `logicalEdge`, `physicalEdges`, `logicalEdges`, `mirrorInline`, `toLogicalRect`, `toPhysicalRect`) and `createCoordinateSpaces` (stage, output, viewport, desktop; translation plus uniform scale, or a `coordinates` hook). Documented in [docs/api/geometry.md](docs/api/geometry.md); `demo/geometry.html` shows `wm.rect` beside `measure()`.
+- **Typed handler maps (#24).** `HandlerMap<C>` (a required, narrowed handler per custom command type plus optional narrowed overrides of built-ins), `BuiltInHandlers`, `CustomHandlers<C>`, `CommandsOf<H>`, `HandlerResult`, and `defineHandlers<C>()` (identity at run time) for composing maps with object spread. `createWindowManager<C>({ extensions })` narrows every handler with no annotation (and requires them); `createWindowManager({ extensions })` infers `C` from annotated handlers, and `dispatch`, `simulate`, `log`, `history.ignore` and `onRejected` follow. `update`, `reduce` and `replay` check a custom command against its map. Registration needs nothing but this package (no Constrain). Strict positive and negative suites: `test/types/handlers.mts`, `test/types/geometry-edits-refs.mts`.
+
+### Review fixes (before merge; a27a3ac, geometry contract 775a7fc)
+
+- **One geometry contract with Constrain and ecmanim (breaking before release).** The `world` coordinate space is `desktop`; resolved-geometry results are `{ ok: true, rect, source, space } | { ok: false, reason, detail? }` (was `available`); `CoordinateSpace` is now the structural label `{ name, units, origin, yAxis }` (the old name union is `CoordinateSpaceName`) and `STAGE_SPACE` labels every resolved rect. The Rect rule is documented as "`(x, y)` is the minimum-coordinate corner in the rect's own space; top-left in window-algebra's Y-down spaces". See [the migration guide](docs/migration/0.2.0.md#one-geometry-contract-shared-with-constrain-and-ecmanim).
+- **`"<n>%"` in a placement is a percentage of the window's own size**, not of the stage: the renderer places it with CSS `translate`, so `resolvePlacement`/`windowGeometry` now agree with where the window really is (`{ x: "50%", width: 200 }` is `x: 100`).
+- **Window references are normalized in `create`'s `parent` and `anchor.to`** (a foreign one is a `foreign-reference` rejection), and the pure `update` rejects an object (or any non-string `id`/`target`) where an id belongs as `invalid-id`, so a reference can no longer be stored in state, bypass modal blocking or break the close cascade.
+- **Types:** `update`/`reduce`/`replay` keep checking built-in payloads when an `extensions` argument is given; `createWindowManager<C>` requires the handlers for the commands it declares; a handler filed under the wrong key is an error; `defineHandlers` infers from annotated handlers; `EditPatch` is `Partial<Point<number | "center"> & Size>` (any `Partial<Rect>`).
+- **`wm.rect`** answers `not-shown` before a measurement, and ignores a measurement while a render is pending (a deferred `schedule`), answering from the placement with `stale: true`.
+- Smaller: `wm.resize("ghost", {})` is a `window/resize` rejection; only plain objects are patches (a `Date` or `Map` throws instead of being an empty no-op); the reference cache is weak and `wm.refs` is stable per state; `windowGeometry` follows `derive` for anchored popovers; `logicalEdges`/`toLogicalRect` throw a clear `TypeError` under `rtl` without a stage; a mixed edit still emits only `window/resized` (documented); non-literal excess patch keys are a documented run-time `TypeError`.
+
+### Type-level changes that can surface new errors in TypeScript
+
+- A custom command passed to `update`/`reduce`/`replay` with a literal handler map that does not handle it is now an error (any string `type` used to be accepted). A `Record<string, CommandHandler>` registry is still accepted.
+- Window-taking `WindowManager` parameters widened from `string` to `WindowTarget`.
+
 ## 0.1.4 — hooks for hosts that own undo and announcements (2026-10-20)
 
 Additive: nothing changes without the new options and calls, so `^0.1.0` picks this up. Asked for by Viaframe (a spatial notebook) (#14).

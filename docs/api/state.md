@@ -65,7 +65,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 | `parent` | id \| `null` | `null` | Parent window. Children close, move and raise with their parent. |
 | `modal` | boolean | `false` | An open (not minimized, not popped-out) modal child blocks its parent. |
 | `mode` | `"tiled"` \| `"floating"` | `"tiled"` for role `window`, else `"floating"` | Only `role: "window"` can take part in a tiled layout. |
-| `placement` | `{ x, y, width, height }` | `config.defaultPlacement` merged with the given placement | **Requested** geometry. `derive` honours it only for floating windows. `x`/`y` may be numbers (px) or CSS strings; `"center"` centres (used by the scratchpad). |
+| `placement` | `{ x, y, width, height }` | `config.defaultPlacement` merged with the given placement | **Requested** geometry. `derive` honours it only for floating windows. `x`/`y` may be numbers (px) or CSS strings; `"center"` centres (used by the scratchpad). A request, not a measurement: see [Requested placement and resolved rectangle](./geometry.md#requested-placement-and-resolved-rectangle). |
 | `constraints` | object | `{}` | `minWidth`, `minHeight`, `maxWidth`, `maxHeight`, `aspectRatio` (number, or `{ min, max }`, as width / height), `widthIncrement`, `heightIncrement`, `baseWidth`, `baseHeight`. See `constrainSize` in [Geometry](./geometry.md). |
 | `status` | one of `STATUSES` | `"normal"` | Set by the status commands. |
 | `layer` | one of `LAYERS` | by role (see below) | Stacking layer. |

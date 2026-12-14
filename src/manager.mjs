@@ -12,6 +12,49 @@ import { compile } from "./css/compile.mjs";
 import { immediateScheduler } from "./browser/scheduler.mjs";
 import { DROPS, dropHandlers } from "./state/drops.mjs";
 import { migrate } from "./state/migrate.mjs";
+import { placementOf, windowGeometry } from "./geometry/space.mjs";
+import { createRefCache } from "./ref-cache.mjs";
+
+/** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
+const REF_OWNERS = new WeakMap();
+
+const MIGRATION = "see docs/migration/0.2.0.md";
+const META_KEYS = ["gesture", "immediate", "history"];
+const FIELDS = {
+  move: ["x", "y"],
+  resize: ["width", "height"],
+  edit: ["x", "y", "width", "height"],
+};
+
+/**
+ * A geometry patch (`{ x?, y?, width?, height? }`) as the fields it actually sets. Unknown or misplaced
+ * fields and non-object patches are programmer errors (TypeError); invalid values pass through so `update`
+ * rejects them (`invalid-geometry`). `undefined` means "leave it": it never reaches the command.
+ */
+const geometryFields = (method, patch) => {
+  if (typeof patch === "number" || typeof patch === "string") {
+    throw new TypeError(`wm.${method}(id, patch) takes an object patch since 0.2.0, not positional arguments (${MIGRATION}); e.g. { ${FIELDS[method].join(", ")} }.`);
+  }
+  const proto = patch === null || typeof patch !== "object" ? undefined : Object.getPrototypeOf(patch);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError(`wm.${method}(id, patch) takes an object patch with some of { ${FIELDS[method].join(", ")} } (${MIGRATION}).`);
+  }
+  const fields = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (!FIELDS[method].includes(key)) {
+      throw new TypeError(`wm.${method}(): unknown field "${key}"; it takes { ${FIELDS[method].join(", ")} }.`);
+    }
+    if (value !== undefined) fields[key] = value;
+  }
+  return fields;
+};
+
+/** Command metadata (`gesture`, `immediate`, `history`) from the optional last argument; nothing else gets through. */
+const metaOf = (meta) => {
+  const out = {};
+  for (const key of META_KEYS) if (meta?.[key] !== undefined) out[key] = meta[key];
+  return out;
+};
 
 /**
  * Commands whose last application within a gesture subsumes the earlier ones
@@ -126,6 +169,60 @@ export const createWindowManager = ({
 
   const getState = () => history.present;
 
+  // Window references: one frozen object per id, owned by this manager. A reference is an identity (the id),
+  // never a snapshot of the record, so it survives updates, close, recreation, undo/redo and `load`.
+  const token = Symbol("window-algebra manager");
+  const refCache = createRefCache((id) => {
+    const ref = Object.freeze({
+      id,
+      get exists() {
+        return Object.hasOwn(getState().windows, id);
+      },
+      get window() {
+        return Object.hasOwn(getState().windows, id) ? getState().windows[id] : undefined;
+      },
+      toJSON: () => id,
+      toString: () => id,
+    });
+    REF_OWNERS.set(ref, token);
+    return ref;
+  });
+  const refFor = (id) => refCache.get(id);
+  // `wm.refs` is one frozen array per state, so it is `===` to itself until the state changes.
+  let refsState;
+  let refsList;
+  const makeRef = (target) => {
+    if (target !== null && typeof target === "object" && REF_OWNERS.has(target)) {
+      if (REF_OWNERS.get(target) !== token) throw new TypeError("That window reference belongs to another manager.");
+      return target;
+    }
+    if (typeof target !== "string" || target === "") throw new TypeError("wm.ref(id) takes a non-empty window id (or one of this manager's refs).");
+    return refFor(target);
+  };
+  /** An id or a reference as `{ id }`, or `{ foreign: true }` for another manager's reference. */
+  const resolveTarget = (target) => {
+    if (target !== null && typeof target === "object" && REF_OWNERS.has(target)) {
+      return REF_OWNERS.get(target) === token ? { id: target.id } : { foreign: true };
+    }
+    return { id: target };
+  };
+
+  /** One geometry method: move, resize or edit. A position-only change is a `window/move`, otherwise a `window/resize`. */
+  const geometryMethod = (method) => (target, patch, meta) => {
+    const fields = geometryFields(method, patch);
+    const command = {
+      // A position-only change is `window/move`; `resize` is always `window/resize` (also for an empty patch's rejection).
+      type: method === "move" || (method === "edit" && !("width" in fields || "height" in fields)) ? "window/move" : "window/resize",
+      id: target,
+      ...fields,
+      ...metaOf(meta),
+    };
+    if (Object.keys(fields).length > 0) return dispatch(command);
+    // Nothing to change: not a command (no log entry, undo step or notification), but a missing window is still said.
+    const probe = simulate(command);
+    return probe.events.some((event) => event.type === "command/rejected") ? dispatch(command) : { state: getState(), events: [], effects: [] };
+  };
+
   /** Derived presentation tree and compiled render tree, for an output (default: the focused one). */
   const present = (state = getState(), { output } = {}) => {
     const tree = derive(state, { layouts, modifiers, output });
@@ -137,11 +234,23 @@ export const createWindowManager = ({
   // resize is never fighting a view transition for the element's position.
   const isImmediate = (command) => command?.gesture != null || command?.immediate === true;
 
+  // Which render requests have been committed. A scheduler may delay a commit (or coalesce several into the
+  // last one, so counting tasks would leak); while a newer request than the last committed one is outstanding,
+  // a renderer's `measure()` still describes an older state, so `wm.rect` treats it as stale.
+  let requested = 0;
+  let committed = 0;
+  const scheduleCommit = (seq, commit) =>
+    schedule(() => {
+      committed = Math.max(committed, seq);
+      commit();
+    });
+
   const render = (command) => {
     const opts = { immediate: isImmediate(command) };
-    if (renderer) schedule(() => renderer.commit(present().render, opts));
+    const seq = (requested += 1);
+    if (renderer) scheduleCommit(seq, () => renderer.commit(present().render, opts));
     for (const [outputId, r] of rendererMap) {
-      schedule(() => r.commit(present(getState(), { output: outputId }).render, opts));
+      scheduleCommit(seq, () => r.commit(present(getState(), { output: outputId }).render, opts));
     }
   };
 
@@ -164,8 +273,46 @@ export const createWindowManager = ({
     return false;
   };
 
+  /**
+   * Window references (`wm.ref(id)`) in a command's `id` and `target` become plain ids, so the log, history and any
+   * serialized command stay portable. A reference owned by another manager marks the command `foreign`.
+   */
+  const prepare = (input) => {
+    if (input === null || typeof input !== "object") return { command: input, foreign: false };
+    let command = input;
+    let foreign = false;
+    // Replace one reference with its id (copying the command on first write).
+    const plain = (value, write) => {
+      if (value === null || typeof value !== "object" || !REF_OWNERS.has(value)) return;
+      if (REF_OWNERS.get(value) !== token) foreign = true;
+      write(value.id);
+    };
+    for (const key of ["id", "target", "parent"]) {
+      plain(input[key], (id) => {
+        if (command === input) command = { ...input };
+        command[key] = id;
+      });
+    }
+    plain(input.anchor?.to, (id) => {
+      if (command === input) command = { ...input };
+      command.anchor = { ...command.anchor, to: id };
+    });
+    return { command, foreign };
+  };
+
+  const foreignRejection = (command, state) => ({
+    state,
+    events: [{ type: "command/rejected", command: command.type, id: command.id, reason: "foreign-reference" }],
+    effects: [],
+  });
+
   /** What a command would do, without doing it: no history, render, or notification. */
-  const simulate = (command, state = getState()) =>
+  const simulate = (input, state = getState()) => {
+    const { command, foreign } = prepare(input);
+    return foreign ? foreignRejection(command, state) : simulateCommand(command, state);
+  };
+
+  const simulateCommand = (command, state) =>
     unknownLayout(command)
       ? {
           state,
@@ -174,8 +321,9 @@ export const createWindowManager = ({
         }
       : update(state, command, extensions);
 
-  const dispatch = (command) => {
-    const out = simulate(command);
+  const dispatch = (input) => {
+    const { command, foreign } = prepare(input);
+    const out = foreign ? foreignRejection(command, getState()) : simulateCommand(command, getState());
     if (out.state !== getState()) {
       const last = entries[entries.length - 1];
       const token = command?.gesture;
@@ -335,8 +483,36 @@ export const createWindowManager = ({
     focusUrgent: () => dispatch({ type: "focus/urgent" }),
     raise: command("window/raise"),
     lower: command("window/lower"),
-    move: (id, x, y) => dispatch({ type: "window/move", id, x, y }),
-    resize: (id, width, height) => dispatch({ type: "window/resize", id, width, height }),
+    /** `move(id, { x?, y? }, meta?)`: omitted fields keep their value (`"center"` allowed). */
+    move: geometryMethod("move"),
+    /** `resize(id, { width?, height? }, meta?)`: native size limits apply. */
+    resize: geometryMethod("resize"),
+    /** `edit(id, { x?, y?, width?, height? }, meta?)`: one atomic command for a mixed change. */
+    edit: geometryMethod("edit"),
+    /** The identity reference for a window id (same object every time); see `refs`. */
+    ref: makeRef,
+    /** References to every window in the current state, in state order. */
+    get refs() {
+      const current = getState();
+      if (refsState !== current) {
+        refsState = current;
+        refsList = Object.freeze(Object.keys(current.windows).map(refFor));
+      }
+      return refsList;
+    },
+    /** A window's requested placement (its `x`/`y` may be `"center"` or a CSS length), or `undefined`. */
+    placement(target) {
+      const t = resolveTarget(target);
+      return t.foreign ? undefined : placementOf(getState(), t.id);
+    },
+    /** A window's numeric rectangle in stage space (`measure()` first, then its placement), or why there is none. */
+    rect(target, { stage, output } = {}) {
+      const t = resolveTarget(target);
+      if (t.foreign) return { ok: false, reason: "foreign-reference" };
+      // With several outputs, name the one whose renderer measured the window (default: the focused output's).
+      // A render still waiting in the scheduler means the measurement predates the current state: say so.
+      return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });
+    },
     setMode: (id, mode) => dispatch({ type: "window/set-mode", id, mode }),
     toggleFloating: command("window/toggle-floating"),
     minimize: command("window/minimize"),

@@ -35,7 +35,7 @@ COMMANDS                                              // frozen array of the 58 
 - `events`: an array of event objects recording what happened, in order. See [Events](./events.md).
 - `effects`: an array of effect values for the effectful shell. There are only two types, `{ type: "render" }` and `{ type: "focus", id }` (`id` may be `null`). Effects are de-duplicated by `type`, keeping the **last** occurrence, so a command that focuses twice yields one `focus` effect naming the final target.
 - `extensions`: optional `{ [type]: (state, command) => ({ state, events?, effects? }) }`. An extension handler **overrides** a built-in of the same type. Missing `events`/`effects` default to `[]`. A handler that throws (or returns something that is not `{ state, ... }`) makes the command a `handler-threw` rejection instead of propagating the exception.
-- A `null`/non-object command, or one without a string `type`, is rejected as `invalid-command`. An unknown `type` is rejected as `unknown-command`. A command whose `id`, `target`, `to`, `parent`, `workspace`, `output` or `fallback` is an `Object.prototype` key (`__proto__`, `constructor`, `toString`, ...) is rejected as `invalid-id`, so those names can never be window, workspace or output ids.
+- A `null`/non-object command, or one without a string `type`, is rejected as `invalid-command`. An unknown `type` is rejected as `unknown-command`. A command whose `id`, `target`, `to`, `parent`, `workspace`, `output` or `fallback` is an `Object.prototype` key (`__proto__`, `constructor`, `toString`, ...) is rejected as `invalid-id`, so those names can never be window, workspace or output ids. A non-string `id` or `target`, or an object `parent` or `anchor.to`, is rejected as `invalid-id` too (the manager turns its own window references into ids before `update` sees them).
 - `replay` migrates its starting state first (see [Versioning](./versioning.md)). If migration fails, it replays from the state as given.
 
 `COMMANDS` is `Object.keys` of the built-in handler table, 58 entries, in the order the sections below follow.
@@ -841,6 +841,14 @@ const handlers = {
 };
 update(state, { type: "window/center", id: "calc" }, handlers);
 createWindowManager({ extensions: handlers }); // or once, for every dispatch
+```
+
+In TypeScript the map is typed by command type, so `command` is narrowed with no annotation and a wrong payload is an error; see [TypeScript types › Handler maps](./types.md#handler-maps). `defineHandlers` checks and groups handlers:
+
+```ts
+const handlers = defineHandlers<{ type: "window/center"; id: string }>({
+  "window/center": (state, command) => ({ state }),   // command: { type: "window/center"; id: string }
+});
 ```
 
 A handler must stay pure: return a new state, never mutate the input, and return the same reference for a no-op. An extension can override a built-in (`"window/close": myClose`); `COMMANDS` still lists only the built-ins. To change what `window/drop` means for a layout, don't override the command. Register a drop interpreter instead (see [Drag and drop](./drops.md)).

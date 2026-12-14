@@ -28,18 +28,18 @@ describe("history: { ignore }", () => {
   test("a focus between two moves leaves exactly two undo steps after them", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
     const created = wm.getState();
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.focus("a");
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     replays(wm);
     // Two creates, two moves; the focus is not a step.
     assert.equal(undoSteps(wm) - 2, 2);
     assert.equal(wm.getState().windows.a, undefined);
 
     const again = floating({ ignore: FOCUS_AND_STACKING });
-    again.move("a", 10, 10);
+    again.move("a", { x: 10, y: 10 });
     again.focus("a");
-    again.move("b", 300, 50);
+    again.move("b", { x: 300, y: 50 });
     again.undo();
     again.undo();
     assert.deepEqual(again.getState(), created);
@@ -48,7 +48,7 @@ describe("history: { ignore }", () => {
 
   test("undo after a focus-only change undoes the last move, and redo brings both back", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     const moved = wm.getState();
     wm.focus("a");
     wm.raise("a");
@@ -84,8 +84,8 @@ describe("history: { ignore }", () => {
 
   test("an ignored command keeps the redo stack, and redo lands on the exact undone state", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
-    wm.move("a", 10, 10);
-    wm.move("b", 300, 50);
+    wm.move("a", { x: 10, y: 10 });
+    wm.move("b", { x: 300, y: 50 });
     const last = wm.getState();
     wm.undo();
     wm.focus("a");
@@ -102,9 +102,9 @@ describe("history: { ignore }", () => {
   test("undo after ignored changes made since an undo steps back from the undone state", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
     const created = wm.getState();
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     const first = wm.getState();
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     const second = wm.getState();
     wm.undo();
     wm.focus("a");
@@ -121,10 +121,10 @@ describe("history: { ignore }", () => {
 
   test("a recorded command after an undo still clears redo, and keeps the ignored changes before it", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.undo();
     wm.focus("a");
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     assert.ok(!wm.canRedo);
     assert.equal(wm.getState().focus.window, "a");
     replays(wm);
@@ -147,10 +147,10 @@ describe("history: { ignore }", () => {
 
   test("`limit` in the object form bounds history", () => {
     const wm = floating({ limit: 2, ignore: ["window/focus"] });
-    wm.move("a", 1, 1);
+    wm.move("a", { x: 1, y: 1 });
     wm.focus("b");
-    wm.move("a", 2, 2);
-    wm.move("a", 3, 3);
+    wm.move("a", { x: 2, y: 2 });
+    wm.move("a", { x: 3, y: 3 });
     assert.equal(undoSteps(wm), 2);
     assert.deepEqual(wm.getState().windows.a.placement.x, 1);
     replays(wm);
@@ -166,7 +166,7 @@ describe("history: { ignore }", () => {
 
   test("without `ignore`, focus is an undo step as before", () => {
     const wm = floating(true);
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.focus("a");
     wm.undo();
     assert.equal(wm.getState().focus.window, "b");
@@ -178,7 +178,7 @@ describe("history: { ignore }", () => {
 describe("history: false on a command", () => {
   test("keeps that command out of undo without an ignore list", () => {
     const wm = floating(true);
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.focus("a", { history: false });
     wm.dispatch({ type: "window/raise", id: "a", history: false });
     wm.undo();
@@ -191,7 +191,7 @@ describe("history: false on a command", () => {
 
   test("history: true on a command records an ignored type", () => {
     const wm = floating({ ignore: ["window/focus"] });
-    wm.move("a", 10, 10);
+    wm.move("a", { x: 10, y: 10 });
     wm.focus("a", { history: true });
     wm.undo();
     assert.equal(wm.getState().focus.window, "b");
@@ -226,7 +226,7 @@ describe("ignored commands and gesture tokens", () => {
 
   test("a plain click (a lone ignored command with a token) leaves no undo step", () => {
     const wm = floating({ ignore: FOCUS_AND_STACKING });
-    wm.move("b", 300, 50);
+    wm.move("b", { x: 300, y: 50 });
     wm.dispatch({ type: "window/raise", id: "a", gesture: "click" });
     wm.dispatch({ type: "window/focus", id: "a", gesture: "click" });
     wm.undo();
@@ -257,7 +257,7 @@ test("replay(origin, log) equals the state through random commands, undo, redo a
     for (let i = 0; i < 60; i += 1) {
       const id = pick(["a", "b"]);
       const action = pick(["move", "move", "focus", "raise", "lower", "blur", "flag", "gesture", "undo", "undo", "redo", "redo", "load"]);
-      if (action === "move") wm.move(id, Math.floor(random() * 50), Math.floor(random() * 50));
+      if (action === "move") wm.move(id, { x: Math.floor(random() * 50), y: Math.floor(random() * 50) });
       else if (action === "focus") wm.focus(id);
       else if (action === "raise") wm.raise(id);
       else if (action === "lower") wm.lower(id);

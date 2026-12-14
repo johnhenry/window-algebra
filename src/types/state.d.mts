@@ -4,22 +4,33 @@
  */
 import type { LayoutNode } from "./tree.mjs";
 
-/** A rectangle in CSS pixels. */
-export interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+/**
+ * A point. `Point<number>` (the default) is a position in CSS pixels; `Point<Coordinate>` is a requested position
+ * that may also be `"center"` or a CSS length. Same names and shape as Constrain's `Point<T = number>`.
+ */
+export interface Point<T = number> {
+  x: T;
+  y: T;
 }
 
-export interface Point {
-  x: number;
-  y: number;
+/** A size. `Size<number>` (the default) is in CSS pixels; `Partial<Size>` is a resize patch. */
+export interface Size<T = number> {
+  width: T;
+  height: T;
 }
 
-export interface Size {
-  width: number;
-  height: number;
+/**
+ * A rectangle in CSS pixels (`Rect<number>`, the default), or the same four fields over another type
+ * (`Rect<Coordinate>`). A numeric `Rect` is always a resolved rectangle, never a request: see `Placement`.
+ */
+export interface Rect<T = number> extends Point<T>, Size<T> {}
+
+/** Per-side values in physical order (`top`, `right`, `bottom`, `left`). */
+export interface Insets<T = number> {
+  top: T;
+  right: T;
+  bottom: T;
+  left: T;
 }
 
 /** Stacking layers, bottom to top. */
@@ -36,16 +47,11 @@ export type DropZone = "center" | "left" | "right" | "top" | "bottom";
 export type DropOp = "swap" | "before" | "after" | "split" | "tab";
 export type DragMode = "swap-or-insert" | "swap" | "insert" | "off";
 
-/** A coordinate: pixels, a CSS length, or `"center"`. */
+/** A requested coordinate: pixels, a CSS length, or `"center"`. Commands accept the narrower `number | "center"`. */
 export type Coordinate = number | string;
 
 /** A window's requested geometry. `x` is measured from the inline-start edge (the right edge under `rtl`). */
-export interface Placement {
-  x: Coordinate;
-  y: Coordinate;
-  width: number;
-  height: number;
-}
+export interface Placement extends Point<Coordinate>, Size {}
 
 export interface AspectRatioRange {
   min?: number;

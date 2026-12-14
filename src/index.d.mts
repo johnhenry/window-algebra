@@ -35,7 +35,7 @@ import type {
   WorkspaceInput,
   WorkspaceRecord,
 } from "./types/state.mjs";
-import type { Command, CommandType, CustomCommand } from "./types/commands.mjs";
+import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand } from "./types/commands.mjs";
 import type { Effect, Event, ManagerEvent, UpdateEvent } from "./types/events.mjs";
 import type { PresentationContext, RenderNode } from "./types/render.mjs";
 
@@ -54,6 +54,73 @@ export type { ThemeToken } from "./css/compile.mjs";
 
 // ------------------------------------------------------------------ geometry and interaction (pure)
 export * as geometry from "./geometry/rect.mjs";
+
+// ------------------------------------------------------------------ placement versus resolved rectangles
+
+/** Why a window has no numeric rectangle: see `windowGeometry`. */
+export type GeometryUnavailableReason = "unknown-window" | "not-shown" | "tiled" | "css-positioned" | "css-placement" | "no-stage" | "foreign-reference";
+export const GEOMETRY_UNAVAILABLE_REASONS: readonly GeometryUnavailableReason[];
+/** Where a resolved rectangle came from. */
+export type GeometrySource = "measured" | "placement" | "stage";
+/**
+ * A numeric rectangle, or an explicit statement that none can be known without measuring. `stale: true` says a
+ * measurement was ignored because it predates the current state (a render is still pending).
+ */
+export type ResolvedRect =
+  | { ok: true; rect: Rect; source: GeometrySource; space?: CoordinateSpace; stale?: true }
+  | { ok: false; reason: GeometryUnavailableReason; detail?: string; rect?: undefined; source?: undefined; space?: undefined; stale?: true };
+/** The requested placement of a window (a CSS length or `"center"` allowed in `x`/`y`), or `undefined` for an unknown id. */
+export function placementOf(state: State, id: string): Placement | undefined;
+/** Resolve a requested placement to a physical, stage-space rectangle without reading the DOM. */
+export function resolvePlacement(placement: Placement, stage?: Size, options?: { direction?: Direction }): ResolvedRect;
+/** A window's numeric rectangle in stage space (measured, else placement, else the reason there is none). */
+export function windowGeometry(state: State, id: string, options?: { measured?: Readonly<Record<string, Rect>>; stage?: Size; stale?: boolean }): ResolvedRect;
+
+export type PhysicalEdge = "top" | "right" | "bottom" | "left";
+export type LogicalEdge = "block-start" | "inline-end" | "block-end" | "inline-start";
+export function physicalEdge(edge: LogicalEdge, direction?: Direction): PhysicalEdge;
+export function logicalEdge(edge: PhysicalEdge, direction?: Direction): LogicalEdge;
+/** The coordinates of a rectangle's four sides. */
+export function physicalEdges(rect: Rect): { left: number; right: number; top: number; bottom: number };
+/** Insets of a rectangle from the same-named edges of the stage; `inlineStart` is what `placement.x` means. */
+export function logicalEdges(rect: Rect, stage: Size, direction?: Direction): { inlineStart: number; inlineEnd: number; blockStart: number; blockEnd: number };
+/** Flip `x` between measured from the left edge and measured from the inline-start edge (its own inverse). */
+export function mirrorInline(rect: Rect, stage: Size, direction?: Direction): Rect;
+export function toLogicalRect(rect: Rect, stage: Size, direction?: Direction): Rect;
+export function toPhysicalRect(rect: Rect, stage: Size, direction?: Direction): Rect;
+
+export type CoordinateSpaceName = "stage" | "output" | "viewport" | "desktop";
+/**
+ * A structural label for a coordinate space, the same shape in window-algebra, Constrain and ecmanim (none imports
+ * another). A resolved rectangle carries one as `space`. The rect rule everywhere: `(x, y)` is the minimum-coordinate
+ * corner in the rect's own space (the top-left in window-algebra's Y-down spaces).
+ */
+export interface CoordinateSpace {
+  name: string;
+  units: string;
+  origin: "top-left" | "center" | (string & {});
+  yAxis: "down" | "up";
+}
+/** The label of the stage space every resolved rectangle is in: `{ name: "stage", units: "px", origin: "top-left", yAxis: "down" }`. */
+export const STAGE_SPACE: Readonly<CoordinateSpace>;
+export const COORDINATE_SPACES: readonly CoordinateSpaceName[];
+/** A translation and uniform scale: `viewport = offset + scale * stage`. */
+export interface ViewportTransform {
+  x?: number;
+  y?: number;
+  scale?: number;
+}
+export interface CoordinateSpacesOptions {
+  /** Per output: its origin in the shared desktop and its stage's transform into the viewport (or a `coordinates` hook). */
+  outputs?: Record<string, { desktop?: Point; viewport?: ViewportTransform | { toStage(clientX: number, clientY: number): Point; scale?(): number } }>;
+  /** The output used when a call names none. */
+  output?: string;
+}
+export interface CoordinateSpaces {
+  convert(point: Point, from: CoordinateSpaceName, to: CoordinateSpaceName, options?: { output?: string }): Point;
+  convertRect(rect: Rect, from: CoordinateSpaceName, to: CoordinateSpaceName, options?: { output?: string }): Rect;
+}
+export function createCoordinateSpaces(options?: CoordinateSpacesOptions): CoordinateSpaces;
 
 export type PopupSide = "top" | "bottom" | "left" | "right";
 export interface PopupOptions {
@@ -159,19 +226,69 @@ export interface UpdateResult {
   events: UpdateEvent[];
   effects: Effect[];
 }
-/** An extension handler: overrides (or adds) a command. A throw becomes a `handler-threw` rejection. */
-export type CommandHandler<C = any> = (state: State, command: C) => { state: State; events?: Event[]; effects?: Effect[] };
+/** What a handler returns: the next state, plus optional events and effects. A throw becomes a `handler-threw` rejection. */
+export interface HandlerResult {
+  state: State;
+  events?: Event[];
+  effects?: Effect[];
+}
+/** An extension handler: overrides (or adds) a command. `C` is the command it receives (default: any). */
+export type CommandHandler<C = any> = (state: State, command: C) => HandlerResult;
+/** Loosely typed handlers keyed by any string: what a registry built at run time looks like. */
 export type Extensions = Record<string, CommandHandler>;
 
+/** Optional handlers that override built-in commands; each handler's `command` is narrowed to its own type. */
+export type BuiltInHandlers = { [K in CommandType]?: CommandHandler<CommandOf<K>> };
+/** One required handler per custom command type in `C`, its `command` narrowed to that command. Built-in types need none. */
+export type CustomHandlers<C extends { type: string }> = {
+  [T in Exclude<C["type"], CommandType>]: CommandHandler<Extract<C, { type: T }>>;
+};
+/**
+ * The discriminated handler map for the custom commands `C` (their types as keys, each handler's `command`
+ * narrowed to its own payload) plus optional overrides of built-ins. Spread maps together to compose them.
+ */
+export type HandlerMap<C extends { type: string } = never> = BuiltInHandlers & CustomHandlers<C>;
+/** The constraint `createWindowManager` infers a handler map's commands under: built-in keys narrowed, others annotated. */
+export type HandlersFor<H> = { [K in keyof H]: K extends CommandType ? CommandHandler<CommandOf<K>> : (state: State, command: never) => HandlerResult };
+/**
+ * Ties each non-built-in key to the command its handler declares: a handler whose `command` is not `{ type: K }`
+ * (filed under the wrong key) turns its own entry into `never`, so the map no longer type-checks.
+ */
+export type KeyTied<H> = {
+  [K in keyof H]: K extends CommandType ? unknown : H[K] extends (state: any, command: infer P, ...rest: any[]) => any ? ([P] extends [{ type: K }] ? unknown : never) : unknown;
+};
+/** The custom commands a handler map handles, read from the `command` parameter each non-built-in handler declares. */
+export type CommandsOf<H> = string extends keyof H
+  ? never
+  : { [K in Exclude<keyof H & string, CommandType>]: H[K] extends (state: any, command: infer P, ...rest: any[]) => any ? (P extends { type: string } ? P : never) : never }[Exclude<keyof H & string, CommandType>];
+/** `BuiltInHandlers` that also tolerates other keys: the `extensions` of a built-in command. */
+export type LooseHandlers = BuiltInHandlers & { [key: string]: CommandHandler<never> | undefined };
+
+/** Check a group of handlers against the commands it handles and return it unchanged: `defineHandlers<Ping>({ ... })`. */
+export function defineHandlers<C extends { type: string } = never>(handlers: HandlerMap<C>): HandlerMap<C>;
+/** Or let the annotated handlers say what they handle (`(state, command: Ping) => ...`): the map keeps its own type. */
+export function defineHandlers<const H extends HandlersFor<H>>(handlers: H & KeyTied<H>): H;
+
+/**
+ * Passes `C` through unless one of its command types is built in: a built-in command is checked against its own
+ * payload (the first overload) and can never reach the custom-command overloads with a payload they would not check.
+ */
+export type CustomOnly<C extends { type: string }> = [Extract<C["type"], CommandType>] extends [never] ? unknown : never;
+
 /** Apply one command. Unknown commands are rejected, never thrown. */
-export function update(state: State, command: Command, extensions?: Extensions): UpdateResult;
-/** A custom command, which needs the `extensions` that handle it. */
-export function update(state: State, command: CustomCommand, extensions: Extensions): UpdateResult;
+export function update(state: State, command: Command, extensions?: LooseHandlers): UpdateResult;
+/** A custom command: the `extensions` must hold a handler for it, typed to its payload. */
+export function update<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): UpdateResult;
+/** A custom command with a loosely typed registry (`Record<string, CommandHandler>`). */
+export function update<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): UpdateResult;
 /** `update(...).state`. */
-export function reduce(state: State, command: Command, extensions?: Extensions): State;
-export function reduce(state: State, command: CustomCommand, extensions: Extensions): State;
+export function reduce(state: State, command: Command, extensions?: LooseHandlers): State;
+export function reduce<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): State;
+export function reduce<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): State;
 /** Replay commands from a state (migrated first). */
-export function replay(state: State, commands: ReadonlyArray<Command | CustomCommand>, extensions?: Extensions): State;
+export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers): State;
+export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>): State;
+export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never): State;
 /** The 58 built-in command types, in the order the docs follow. */
 export const COMMANDS: readonly CommandType[];
 
@@ -428,8 +545,11 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
   /** Extra or overriding layout interpreters, used by `derive` and by the `unknown-layout` check. */
   layouts?: LayoutRegistry;
   modifiers?: ModifierRegistry;
-  /** Extra or overriding command handlers: the way to add commands of your own (their type goes in `C`). */
-  extensions?: Extensions;
+  /**
+   * Extra or overriding command handlers, keyed by command type: the way to add commands of your own. With
+   * `createWindowManager<C>` each custom type in `C` needs a handler whose `command` is narrowed to its payload.
+   */
+  extensions?: HandlerMap<C>;
   drops?: DropRegistry;
   /** Renders the focused output. */
   renderer?: Renderer;
@@ -444,6 +564,32 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
   /** Called once per `command/rejected` event a dispatch produces, after subscribers are notified. */
   onRejected?: (rejection: Extract<Event, { type: "command/rejected" }>, command: Command | C, wm: WindowManager<C>) => void;
 }
+
+declare const windowRefBrand: unique symbol;
+/**
+ * A stable, manager-owned reference to a window id (`wm.ref("a")`). It is an identity, not a record and not a
+ * rectangle: `window` is looked up live, so it never retains an old immutable state record, and it keeps
+ * naming the id across closes, re-creation, undo/redo and `load`. Serializes as the plain id.
+ */
+export interface WindowRef {
+  readonly [windowRefBrand]: true;
+  readonly id: string;
+  /** Does a window with this id exist in the manager's current state? */
+  readonly exists: boolean;
+  /** The current record for the id, or `undefined` while there is none. */
+  readonly window: WindowRecord | undefined;
+  toJSON(): string;
+  toString(): string;
+}
+/** What the manager's window methods accept: a plain id or a reference from the same manager. */
+export type WindowTarget = string | WindowRef;
+
+/** A requested position: each axis a pixel offset from the inline-start/top edge, or `"center"`. Omitted keys are preserved. */
+export type MovePatch = Partial<Point<number | "center">>;
+/** A requested size (native size limits apply). Omitted keys are preserved. */
+export type ResizePatch = Partial<Size>;
+/** A mixed position and size change, applied as one command: any `Partial<Rect>` is a valid patch (and `x`/`y` may also be `"center"`), as in constrain#14. */
+export type EditPatch = Partial<Point<number | "center"> & Size>;
 
 /** The imperative facade: `wm.focus("editor")` ergonomics over the pure core. */
 export interface WindowManager<C extends { type: string } = never> {
@@ -468,41 +614,54 @@ export interface WindowManager<C extends { type: string } = never> {
   measure(): Record<string, Rect>;
 
   create(options: Omit<import("./types/commands.mjs").WindowCreate, "type">): UpdateResult;
-  close(id: string, rest?: Partial<Command>): UpdateResult;
-  focus(id: string, rest?: Partial<Command>): UpdateResult;
+
+  /** The identity reference for a window id: the same object every time. Throws `TypeError` for an empty id or another manager's reference. */
+  ref(target: WindowTarget): WindowRef;
+  /** References to every window in the current state, in state order. */
+  readonly refs: readonly WindowRef[];
+  /** A window's requested placement (`x`/`y` may be `"center"` or a CSS length), or `undefined`. */
+  placement(target: WindowTarget): Placement | undefined;
+  /** A window's numeric rectangle in stage space: the renderer's measurement, else its placement, else why there is none. */
+  rect(target: WindowTarget, options?: { stage?: Size; output?: string }): ResolvedRect;
+
+  close(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  focus(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
   blur(): UpdateResult;
   focusNext(): UpdateResult;
   focusPrevious(): UpdateResult;
   focusUrgent(): UpdateResult;
-  raise(id: string, rest?: Partial<Command>): UpdateResult;
-  lower(id: string, rest?: Partial<Command>): UpdateResult;
-  move(id: string, x: number | "center", y: number | "center"): UpdateResult;
-  resize(id: string, width: number, height: number): UpdateResult;
-  setMode(id: string, mode: Mode): UpdateResult;
-  toggleFloating(id: string, rest?: Partial<Command>): UpdateResult;
-  minimize(id: string, rest?: Partial<Command>): UpdateResult;
-  maximize(id: string, rest?: Partial<Command>): UpdateResult;
-  fullscreen(id: string, rest?: Partial<Command>): UpdateResult;
-  restore(id: string, rest?: Partial<Command>): UpdateResult;
-  toggleMaximize(id: string, rest?: Partial<Command>): UpdateResult;
-  toggleFullscreen(id: string, rest?: Partial<Command>): UpdateResult;
+  raise(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  lower(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  /** Omitted fields keep their value; an empty patch is a no-op (no command). `meta` carries `gesture`, `immediate`, `history`. */
+  move(id: WindowTarget, patch: MovePatch, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  resize(id: WindowTarget, patch: ResizePatch, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  /** One atomic command for a mixed change (`window/move` for position only, otherwise `window/resize`). */
+  edit(id: WindowTarget, patch: EditPatch, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  setMode(id: WindowTarget, mode: Mode): UpdateResult;
+  toggleFloating(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  minimize(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  maximize(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  fullscreen(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  restore(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  toggleMaximize(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  toggleFullscreen(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
   /** State only; use `attachPopouts` for the real popup. */
-  popOut(id: string, rest?: Partial<Command>): UpdateResult;
-  popIn(id: string, rest?: Partial<Command>): UpdateResult;
-  promote(id: string, rest?: Partial<Command>): UpdateResult;
-  swap(id: string, target: string): UpdateResult;
-  drop(id: string, target: string, zone: DropZone, rest?: { geometry?: Record<string, Size>; gesture?: string }): UpdateResult;
-  swapNext(id?: string): UpdateResult;
-  swapPrevious(id?: string): UpdateResult;
-  moveBefore(id?: string, target?: string): UpdateResult;
-  moveAfter(id?: string, target?: string): UpdateResult;
-  setDraggable(id: string, draggable?: boolean): UpdateResult;
-  setUrgent(id: string, urgent?: boolean): UpdateResult;
-  moveToWorkspace(id: string, workspace: string): UpdateResult;
-  toScratchpad(id: string, rest?: Partial<Command>): UpdateResult;
-  toggleScratchpad(id?: string): UpdateResult;
-  setSticky(id: string, sticky?: boolean): UpdateResult;
-  toggleSticky(id: string, rest?: Partial<Command>): UpdateResult;
+  popOut(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  popIn(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  promote(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  swap(id: WindowTarget, target: WindowTarget): UpdateResult;
+  drop(id: WindowTarget, target: WindowTarget, zone: DropZone, rest?: { geometry?: Record<string, Size>; gesture?: string }): UpdateResult;
+  swapNext(id?: WindowTarget): UpdateResult;
+  swapPrevious(id?: WindowTarget): UpdateResult;
+  moveBefore(id?: WindowTarget, target?: WindowTarget): UpdateResult;
+  moveAfter(id?: WindowTarget, target?: WindowTarget): UpdateResult;
+  setDraggable(id: WindowTarget, draggable?: boolean): UpdateResult;
+  setUrgent(id: WindowTarget, urgent?: boolean): UpdateResult;
+  moveToWorkspace(id: WindowTarget, workspace: string): UpdateResult;
+  toScratchpad(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
+  toggleScratchpad(id?: WindowTarget): UpdateResult;
+  setSticky(id: WindowTarget, sticky?: boolean): UpdateResult;
+  toggleSticky(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
   createWorkspace(id: string, options?: { layout?: LayoutSpec; output?: string; activate?: boolean }): UpdateResult;
   activateWorkspace(id: string, rest?: Partial<Command>): UpdateResult;
   createOutput(id: string, options?: { workspaces?: Array<string | { id: string; layout?: LayoutSpec }>; focus?: boolean }): UpdateResult;
@@ -530,6 +689,15 @@ export interface WindowManager<C extends { type: string } = never> {
   load(state: State | string): State | null;
 }
 
-export function createWindowManager<C extends { type: string } = never>(options?: WindowManagerOptions<C>): WindowManager<C>;
+/**
+ * Infer the custom commands from the handler map itself: annotate each custom handler's `command` parameter
+ * (`(state: State, command: Ping) => ...`) and `dispatch`, `simulate`, `log` and the options accept `Ping`.
+ * Maps composed with object spread are inferred as a whole; a later key overrides an earlier one.
+ */
+export function createWindowManager<H extends HandlersFor<H>>(options: Omit<WindowManagerOptions<CommandsOf<H>>, "extensions"> & { extensions: H & KeyTied<H> }): WindowManager<CommandsOf<H>>;
+/** Name the custom commands yourself: `createWindowManager<Ping | Pong>({ extensions })` narrows each handler with no annotation, and needs the handlers. */
+export function createWindowManager<C extends { type: string }>(options: WindowManagerOptions<C> & { extensions: HandlerMap<C> }): WindowManager<C>;
+/** No custom commands: every option is optional and `extensions` may still override built-ins. */
+export function createWindowManager(options?: WindowManagerOptions<never>): WindowManager<never>;
 
 export type { ManagerEvent };

@@ -11,7 +11,7 @@ describe("createWindowManager facade", () => {
     wm.focus("a");
     assert.equal(wm.state.focus.window, "a");
     wm.setMode("b", "floating");
-    wm.move("b", 50, 60);
+    wm.move("b", { x: 50, y: 60 });
     assert.deepEqual([wm.state.windows.b.placement.x, wm.state.windows.b.placement.y], [50, 60]);
     wm.close("a");
     assert.deepEqual(Object.keys(wm.state.windows), ["b"]);

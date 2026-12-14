@@ -183,7 +183,7 @@ type Ping = { type: "my/ping"; n: number };
 const custom = createWindowManager<Ping>({ extensions: { "my/ping": (s) => ({ state: s }) } });
 custom.dispatch({ type: "my/ping", n: 2 });
 custom.dispatch({ type: "window/blur" });
-createWindowManager<Ping>({ history: { ignore: ["my/ping", "window/focus"] } });
+createWindowManager<Ping>({ extensions: { "my/ping": (s) => ({ state: s }) }, history: { ignore: ["my/ping", "window/focus"] } });
 // @ts-expect-error not a built-in, not a Ping
 custom.dispatch({ type: "my/pong" });
 
