@@ -59,7 +59,8 @@
     "example:05": "node examples/05-rules-scratchpad-urgency-and-outputs-are-pure-policy.mjs",
     "example:06": "node examples/06-popup-snap-and-size-hint-math-needs-no-dom.mjs",
     "demo": "echo 'Serve the repo root with any static server and open /demo/ (the example hub). ES modules do not load from file://.'",
-    "size": "node scripts/size.mjs"
+    "size": "node scripts/size.mjs",
+    "example:07": "node examples/07-grid-snapping-and-stage-bounds-compose-deterministically.mjs"
   },
   "keywords": [
     "window-manager",

@@ -33,7 +33,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | invalid | `invalid-command`, `invalid-id`, every `invalid-*` and `missing-*` reason (`invalid-geometry`, `invalid-config`, `missing-id`, ...), `unknown-command`, and the unknown enum values `unknown-layer`, `unknown-layout`, `unknown-mode`, `unknown-role`, `unknown-status`, `unknown-zone` |
 | missing | `unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`, `unknown-rule`, `foreign-reference` |
 | conflict | `duplicate-id`, `duplicate-rule-id`, `disposed`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, ... and any extension reason not listed |
-| failed | `handler-threw` |
+| failed | `handler-threw`, `invalid-policy-result`, `policy-threw` |
 
 | Reason | Commands (or source) |
 | --- | --- |
@@ -58,6 +58,9 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-layout` | `layout/set`, `layout/toggle` |
 | `invalid-ratio` | `layout/set-ratio` |
 | `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
+| `invalid-intent` | `window/move`, `window/resize` (a [gesture intent](./manager.md#gesture-intent) that is malformed) |
+| `policy-violation`, `incompatible-requirements`, `companion-not-floating`, `conflicting-companions` | the [geometry policy pipeline](./manager.md#geometry-policies) (`category` conflict, `detail` names the policies); a companion that does not exist is `unknown-window` (missing) |
+| `invalid-policy-result`, `policy-threw` | the geometry policy pipeline: a policy returned something unusable or threw (`category` failed) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
 | `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |

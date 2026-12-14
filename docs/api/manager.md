@@ -20,6 +20,8 @@
 - [Resolved geometry: `placement` and `rect`](#resolved-geometry-placement-and-rect)
 - [History, log and replay](#history-log-and-replay)
 - [Gestures](#gestures)
+- [Gesture intent](#gesture-intent)
+- [Geometry policies](#geometry-policies)
 - [Serialize and load](#serialize-and-load)
 - [Snapshot, restore, clone and reset](#snapshot-restore-clone-and-reset)
 - [Rejections the manager adds](#rejections-the-manager-adds)
@@ -32,6 +34,7 @@ createWindowManager({
   layouts,     // extra/override layout interpreters, used by derive and by the unknown-layout check
   modifiers,   // extra/override layout modifiers for derive
   extensions,  // extra/override command handlers for update, keyed by command type (typed: see "TypeScript types")
+  policies,    // ordered geometry policies every floating move/resize/detach passes through (see "Geometry policies")
   drops,       // extra/override drop interpreters, keyed by layout type
   renderer,    // { commit(renderTree, opts?), measure?() }: renders the FOCUSED output
   renderers,   // { [outputId]: renderer }: one renderer per output
@@ -422,6 +425,77 @@ History holds whole states, so this cannot take back one step while keeping a la
 Commands that carry the same `gesture` token **consecutively** form **one history step and one log entry**. The input adapter tags every `window/move`/`window/resize` of a floating drag, every `layout/resize-split` of a splitter drag, and a floating window's final drop/snap/workspace move with the drag's token. Within a gesture, runs of **absolute** setters on the same window collapse to their last command: `window/move` with both `x` and `y`, or `window/resize` with `x`, `y`, `width` and `height`. So a whole drag logs as one command, and a replay still lands exactly. Any other command in the gesture is kept.
 
 A token is only extended while nothing has been undone since. A gesture command dispatched right after an undo starts a new entry.
+
+## Gesture intent
+
+A final rectangle cannot say which edge the user grabbed. The input adapter (and any host) attaches an **intent** to the `window/move` and `window/resize` commands of a floating gesture; custom handlers and policies read it as `command.intent`.
+
+```js
+{ id: "g12.4",                       // stable for the whole gesture: the command's `gesture` token
+  kind: "move" | "resize" | "snap",  // snap: a zone commit (a resize a snap path proposed)
+  phase: "start" | "update" | "commit" | "cancel",
+  edge: "se",                        // resize only: the grabbed edge or corner, physical (on screen)
+  logical: { inline: "end", block: "end" },   // the same edge in the writing direction
+  origin: { x, y, width, height },   // the placement the gesture began from, as stored (never mirrored)
+  source: "mouse" | "touch" | "pen" | "keyboard" | "programmatic",
+  direction: "ltr" | "rtl" }
+```
+
+- **Phases are a field, not commands.** `start` is the first geometry command of the gesture, `update` the rest, `commit` one final geometry command on release carrying the current geometry (a policy may settle it, snap-on-release, otherwise it changes nothing and leaves no history, log entry, render or notification), `cancel` the command that puts the window back (Escape, `pointercancel`; both moves and resizes). All of them share the gesture's `gesture` token, so a whole gesture is still **one history step and one log entry** (see [Gestures](#gestures)). A press that never moves sends nothing.
+- **Coordinates.** `origin` and every geometry are stage units: on a transformed stage (`coordinates`) a screen-pixel drag is divided by the scale. `x` is measured from the inline-start edge, so under `rtl` the origin is *not* mirrored; `edge` stays physical (the east grip of an `rtl` window is its inline-start edge, `logical.inline: "start"`).
+- **Keyboard.** `Alt+Shift+Arrow` and `Ctrl+Alt+Shift+Arrow` (`attachInput({ keyboard: true })`) each send one command with its own intent: `phase: "commit"`, `source: "keyboard"`, a fresh `id`, no `gesture` token (so each press stays its own undo step), and for a resize the physical edge that moves (`e`, or `w` under `rtl`, for the horizontal arrows; `s` for the vertical ones).
+- **Programmatic.** `wm.move`, `wm.resize`, `wm.edit` and hand-written commands carry no intent unless you pass one (`wm.move(id, patch, { intent })`). Policies then see one implicit step: `{ kind: "move" | "resize", phase: "commit", source: "programmatic", implicit: true }`.
+- A malformed intent is an `invalid-intent` rejection. `createGestureIntent`, `validIntent`, `logicalSides`, `GESTURE_PHASES` and `RESIZE_EDGES` are exported.
+
+## Geometry policies
+
+`createWindowManager({ policies })` is the one documented, deterministic composition point for the geometry a **floating** window is proposed to take: `window/move`, `window/resize` (so every resize edge, the keyboard, `wm.edit` and the **snap** commit) and `window/detach` (a tiled window becoming floating). Tiled windows are positioned by their layout and never reach a policy. Without `policies` nothing is wrapped and no result gains a `policies` field.
+
+```js
+const wm = createWindowManager({
+  policies: [
+    { name: "grid", prefer: (r) => ({ x: Math.round(r.x / 20) * 20, y: Math.round(r.y / 20) * 20 }) },        // a preference
+    { name: "bounds", kind: "requirement", constrain: (r) => ({ x: clamp(r.x, 0, W - r.width) /* … */ }) },   // a requirement
+    { name: "link", prefer: () => null, companions: (r, ctx) => ctx.id === "a" ? { b: { x: r.x + r.width + 10 } } : null },
+  ],
+});
+```
+
+The pipeline is a set of command handlers wrapping the built-in ones (and a host's own `extensions` for the same types, which it calls last), so it works anywhere `extensions` do: `createGeometryPipeline(policies).extensions` goes to `update`, `batch` and `replay` too, with no manager. It imports nothing outside this package; a solver (Constrain, say) is just a policy someone writes.
+
+**Order of evaluation** for one proposal (the command's fields over the window's current numeric placement):
+
+1. Tiled windows, and `cancel` phases (the window goes back exactly), skip everything: `result.policies.bypassed` says `tiled` or `cancel`. A command the built-in handler would refuse (unknown window, invalid values, bad intent) is refused by it.
+2. `applies(ctx)` filters policies; `command.bypass` (`true`, or names) skips **preferences** only.
+3. **Preferences vote** per field with `prefer(rect, ctx)`: the fields they want changed. The heaviest `weight` (default 1) wins a field; a **tie goes to the policy listed first**; one that asked for the winning value agrees and is not outweighed.
+4. **Requirements repair**: each `constrain(rect, ctx)` runs in list order, repeatedly, until they all agree (at most one pass per requirement plus one). Then **every** requirement's `check` runs on the final rect. So a preference, listed before or after, cannot undo a requirement.
+5. **Companions**: `companions(rect, ctx)` of the policies in effect return edits to *other* floating windows (`{ [id]: partialRect }`), derived from the final rect. Requirements repair and check them too (`ctx.companion = { of }`); companions of companions are not followed.
+6. The command (with the composed fields) goes to the built-in handler, so the window's size limits, including rule-applied ones, still apply; requirements are checked once more against what was **stored**.
+
+Everything is one handler result: one event per window, one log entry, one undo step, one notification. Any failure rejects the whole thing and keeps the state, which is what makes multi-window edits atomic (they are also atomic inside `transaction` and `batch`).
+
+Policy fields: `name` (unique), `kind` (`"preference"` default or `"requirement"`), `weight` (preferences), `prefer`, `constrain`, `check`, `companions`, `applies`. A `prefer`/`constrain` answer is a partial `{ x, y, width, height }`; a move cannot change size and a field that is not a number (`"center"`) is closed, so those entries are ignored. `check` returns `true`, `false` or `{ ok, reason?, detail? }`. Policies must be pure functions of their arguments (`rect`, `ctx = { state, id, window, kind, intent, command, current, requested, companion?, stored? }`): the log keeps the last command of a gesture and a replay must land on the same state.
+
+**Rejections** (all `command/rejected`, with `detail`): `policy-violation` (a `check` failed; or the reason the check named; `conflict`), `incompatible-requirements` (requirements that keep changing each other's result, or a repaired rect that fails its own check; `conflict`; `detail.policies`), `unknown-window` (a companion that does not exist; `missing`), `companion-not-floating` and `conflicting-companions` (two policies ask different values of one companion field; `conflict`), `invalid-policy-result` and `policy-threw` (a policy returned something unusable, or threw; `failed`).
+
+**What can be bypassed.** Preferences only: by `bypass` on the command, by `applies`, or because a requirement overrode them. Requirements always hold; naming one in `bypass` is ignored and reported (`refusedBypass`). A soft preference that cannot be satisfied (a requirement moved its value, or a heavier one won) is never an error: it is *suppressed* and the result is `adjusted` (`edits` say what was asked and what was accepted).
+
+**Effective and suppressed policies** (for `explain`): every geometry result carries
+
+```js
+result.policies = {
+  kind: "move", phase: "update",
+  effective:  [{ name: "grid", kind: "preference", weight: 1, fields: ["y"] }, { name: "bounds", kind: "requirement", fields: ["x"] }],
+  suppressed: [{ name: "grid", kind: "preference", reason: "overridden", fields: ["x"], by: "bounds" }],
+  // also: bypassed ("tiled" | "cancel"), refusedBypass, companions
+};
+```
+
+`reason` is `bypassed`, `not-applicable`, `outweighed` (with `by`), `overridden` (with `by`: the requirement), `tiled` or `cancel`. Batch and transaction `steps[i].policies` carry the per-step report, `simulate` returns exactly what a dispatch would commit (same pure function), and `wm.policies` / `describePolicies(policies)` list the registered policies as data.
+
+**With rule policies (continuous rules and overrides).** The pipeline does not touch `draggable` or `constraints`, so a user's override of a rule-governed field is untouched and `window/release-override` behaves as before. A rule-applied (or overridden, user-set) size limit still clamps the composed proposal in the built-in handler; the requirements are re-checked on the stored geometry, so a limit cannot slip a violation past them.
+
+**Replay.** The log holds the commands as dispatched, not the composed ones: replay with the same policies, `replay(wm.origin, wm.log, wm.extensions)`.
 
 ## Serialize and load
 
