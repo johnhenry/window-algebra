@@ -9,8 +9,8 @@ import { update } from "./state/update.mjs";
 import { derive, presentationContext, LAYOUTS } from "./state/derive.mjs";
 import { makeDisposable } from "./lifecycle.mjs";
 import { same, snapshot } from "./state/diff.mjs";
-import { findRule, ruleView } from "./state/rules.mjs";
-import { rulesFor } from "./state/policy.mjs";
+import { findRule, ruleView, highestRuleNumber } from "./state/rules.mjs";
+import { rulesFor, settlePolicies } from "./state/policy.mjs";
 import { createHistory, record, undo as undoHistory, redo as redoHistory, canUndo, canRedo } from "./state/history.mjs";
 import { compile } from "./css/compile.mjs";
 import { immediateScheduler } from "./browser/scheduler.mjs";
@@ -146,7 +146,7 @@ const coalesce = (commands, command) => {
  * Either way `replay(origin, log)` still equals the state.
  */
 export const createWindowManager = ({
-  state: initial = createState(),
+  state: given = createState(),
   layouts,
   modifiers,
   extensions: extraHandlers,
@@ -161,6 +161,17 @@ export const createWindowManager = ({
 } = {}) => {
   const dropRegistry = { ...DROPS, ...drops };
   const extensions = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
+  // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
+  // baseline (`origin`) is that settled state.
+  const initial = settlePolicies(given).state;
+  // The highest rule number this manager has seen anywhere: in the current state, in a state it left behind (undo,
+  // `reset`, `load`), or as a rule id chosen by the caller. It never goes down, and commands that can generate rule
+  // ids carry it (`ruleSeq`), so a generated id is never handed out twice and the log still replays to the same ids.
+  let ruleHigh = 0;
+  const noteRules = (state) => {
+    ruleHigh = Math.max(ruleHigh, state.ruleSeq ?? 0, highestRuleNumber(state.config?.rules));
+  };
+  noteRules(initial);
   const historyConfig = typeof historyOption === "object" && historyOption !== null ? historyOption : {};
   const historyOn = Boolean(historyOption);
   const historyLimit = typeof historyOption === "number" ? historyOption : (historyConfig.limit ?? 100);
@@ -206,6 +217,9 @@ export const createWindowManager = ({
   const lastLoad = () => entries.findLastIndex((entry) => entry.load !== undefined);
 
   const getState = () => history.present;
+  // The staged manager of a transaction()/simulate() callback that is running, and its state (see `runStaged`).
+  let stagedView = null;
+  const currentState = () => (stagedView ? stagedView.state : getState());
 
   // Window references: one frozen object per id, owned by this manager. A reference is an identity (the id),
   // never a snapshot of the record, so it survives updates, close, recreation, undo/redo and `load`.
@@ -233,18 +247,19 @@ export const createWindowManager = ({
     const handle = Object.freeze({
       id,
       get exists() {
-        return findRule(getState(), id) !== -1;
+        return findRule(currentState(), id) !== -1;
       },
       get rule() {
-        const index = findRule(getState(), id);
-        return index === -1 ? undefined : ruleView(getState().config.rules[index], index);
+        const index = findRule(currentState(), id);
+        return index === -1 ? undefined : ruleView(currentState().config.rules[index], index);
       },
-      enable: () => api.enableRule(handle),
-      disable: () => api.disableRule(handle),
-      toggle: () => api.toggleRule(handle),
-      remove: () => api.removeRule(handle),
-      replace: (rule) => api.replaceRule(handle, rule),
-      move: (index) => api.moveRule(handle, index),
+      // Inside a transaction()/simulate() callback a handle acts on the staged manager, like the callback's own methods.
+      enable: () => (stagedView ?? api).enableRule(handle),
+      disable: () => (stagedView ?? api).disableRule(handle),
+      toggle: () => (stagedView ?? api).toggleRule(handle),
+      remove: () => (stagedView ?? api).removeRule(handle),
+      replace: (rule) => (stagedView ?? api).replaceRule(handle, rule),
+      move: (index) => (stagedView ?? api).moveRule(handle, index),
       toJSON: () => id,
       toString: () => id,
     });
@@ -312,12 +327,17 @@ export const createWindowManager = ({
   // a renderer's `measure()` still describes an older state, so `wm.rect` treats it as stale.
   let requested = 0;
   let committed = 0;
-  const scheduleCommit = (seq, commit) =>
-    schedule(() => {
+  // The cancel token of the last task this manager handed to `schedule` (a scheduler that has them returns one from
+  // `schedule(task)`). `dispose()` cancels that task and no other, so a scheduler shared with other consumers keeps
+  // theirs; every earlier task of ours is a no-op once disposed.
+  let lastToken;
+  const scheduleCommit = (seq, commit) => {
+    lastToken = schedule(() => {
       if (disposed) return;
       committed = Math.max(committed, seq);
       commit();
     });
+  };
 
   const render = (command) => {
     if (disposed) return;
@@ -346,7 +366,7 @@ export const createWindowManager = ({
    */
   const observation = ({ read, equals = Object.is, always = false, shape, options = {} }) => {
     guard("observe");
-    const { initial = false, schedule: later, onError } = options;
+    const { initial = false, schedule: later, onError, force } = options;
     const report = (error) => (onError ? onError(error) : queueMicrotask(() => { throw error; }));
     let last;
     try {
@@ -355,6 +375,7 @@ export const createWindowManager = ({
       // With `initial` the first delivery reads (and reports) it again; otherwise say so now.
       if (!disposed && !initial) report(error);
     }
+    const forced = (events) => (force ? force(events) : false);
     let pending = null;
     let closed = disposed;
     const run = (events, command, isInitial) => {
@@ -366,7 +387,7 @@ export const createWindowManager = ({
         report(error);
         return;
       }
-      if (!always && !isInitial && equals(last, next)) return;
+      if (!always && !isInitial && equals(last, next) && !(forced(events) && last !== undefined && next !== undefined)) return;
       const previous = last;
       last = next;
       shape(next, previous, { state, events, command, initial: isInitial });
@@ -382,18 +403,19 @@ export const createWindowManager = ({
         if (closed) return;
         if (!later) return run(events, command, false);
         if (pending) {
+          // One task per pending delivery: it is already asked for; the events join it.
           pending.events.push(...events);
           pending.command = command;
-        } else {
-          if (!always) {
-            try {
-              if (equals(last, read(getState()))) return;
-            } catch {
-              // a throwing selector is reported when the task runs
-            }
-          }
-          pending = { events: [...events], command };
+          return;
         }
+        if (!always) {
+          try {
+            if (equals(last, read(getState())) && !(forced(events) && last !== undefined)) return;
+          } catch {
+            // a throwing selector is reported when the task runs
+          }
+        }
+        pending = { events: [...events], command };
         later(deliverPending);
       },
       close() {
@@ -442,13 +464,17 @@ export const createWindowManager = ({
     const id = watchTarget("wm.observeWindow", target);
     if (typeof listener !== "function") throw new TypeError("wm.observeWindow(target, listener): the listener must be a function.");
     const opts = checkOptions_("wm.observeWindow", options, WATCH_OPTIONS);
+    const closedIn = (events) => events.some((event) => event.type === "window/closed" && event.id === id);
+    const createdIn = (events) => events.some((event) => event.type === "window/created" && event.id === id);
     return observation({
       read: (state) => (Object.hasOwn(state.windows, id) ? state.windows[id] : undefined),
       equals: equalityOf(opts.equals, same),
-      options: opts,
+      // An id closed and made again between two deliveries is a different window, even when the records are equal.
+      options: { ...opts, force: (events) => closedIn(events) && createdIn(events) },
       shape: (next, previous, info) => {
         const kind = info.initial ? "initial" : previous === undefined ? "added" : next === undefined ? "removed" : "changed";
-        listener({ id, exists: next !== undefined, window: next, previous: info.initial ? undefined : previous, kind }, info);
+        const reused = kind === "changed" && closedIn(info.events) && createdIn(info.events);
+        listener({ id, exists: next !== undefined, window: next, previous: info.initial ? undefined : previous, kind, ...(reused ? { reused: true } : {}) }, info);
       },
     });
   };
@@ -509,6 +535,11 @@ export const createWindowManager = ({
       if (command === input) command = { ...input };
       command.anchor = { ...command.anchor, to: id };
     }, REF_OWNERS);
+    // A command that can generate rule ids carries the manager's high-water mark, so the id it makes is chosen
+    // here (and logged), not rediscovered from whatever state it replays on.
+    if (command.ruleSeq === undefined && (command.type === "rule/add" || command.type === "rules/set" || (command.type === "config/set" && command.rules !== undefined))) {
+      command = { ...command, ruleSeq: ruleHigh };
+    }
     if (foreign) foreignCommands.add(command);
     return { command, foreign };
   };
@@ -583,6 +614,7 @@ export const createWindowManager = ({
         redoBase = undefined;
       }
     }
+    noteRules(getState());
     const wm = api;
     for (const effect of out.effects) {
       if (effect.type === "render") render(command);
@@ -617,7 +649,9 @@ export const createWindowManager = ({
     const stagedDispatch = (input, extra) => {
       open();
       if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
-      return stage.apply(prepare(input).command);
+      const out = stage.apply(prepare(input).command);
+      noteRules(out.state);
+      return out;
     };
     const stagedSimulate = (input, state = stage.state, options) => {
       open();
@@ -648,7 +682,7 @@ export const createWindowManager = ({
       rulesFor(target) {
         open();
         const t = resolveTarget(target);
-        return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: "conflict" } : rulesFor(stage.state, t.id);
+        return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: failureCategory("foreign-reference") } : rulesFor(stage.state, t.id);
       },
       get refs() {
         open();
@@ -673,6 +707,7 @@ export const createWindowManager = ({
     let open = true;
     const view = stagedManager(stage, () => open);
     staging = stage;
+    stagedView = view;
     let out;
     try {
       const returned = fn(view);
@@ -681,6 +716,7 @@ export const createWindowManager = ({
     } finally {
       open = false;
       staging = null;
+      stagedView = null;
     }
     if (!commit) return out;
     return commitStaged(out, stage, options.name);
@@ -850,6 +886,8 @@ export const createWindowManager = ({
       moveBefore: (id, target) => dispatch({ type: "window/move-before", id, ...(target ? { target } : {}) }),
       moveAfter: (id, target) => dispatch({ type: "window/move-after", id, ...(target ? { target } : {}) }),
       setDraggable: (id, draggable) => dispatch({ type: "window/set-draggable", id, draggable }),
+      /** Hand a continuous rule field a user's edit has been holding (`"draggable"` or `"constraints"`) back to the rules. */
+      clearOverride: (id, field) => dispatch({ type: "window/release-override", id, field }),
       /** Mark (or clear) a window's urgency hint; `urgent` defaults to true. */
       setUrgent: (id, urgent = true) => dispatch({ type: "window/set-urgent", id, urgent }),
       moveToWorkspace: (id, workspace) => dispatch({ type: "window/move-to-workspace", id, workspace }),
@@ -1009,7 +1047,7 @@ export const createWindowManager = ({
     /** Which rules touch a window: `{ ok, id, matching, effective, governed }`, or why not. */
     rulesFor(target) {
       const t = resolveTarget(target);
-      return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: "conflict" } : rulesFor(getState(), t.id);
+      return t.foreign ? { ok: false, outcome: "rejected", reason: "foreign-reference", category: failureCategory("foreign-reference") } : rulesFor(getState(), t.id);
     },
 
     /**
@@ -1067,8 +1105,7 @@ export const createWindowManager = ({
         notify([parsed.event], null);
         return null;
       }
-      install(parsed.state, "state/loaded");
-      return parsed.state;
+      return install(parsed.state, "state/loaded").state;
     },
 
     /**
@@ -1084,8 +1121,8 @@ export const createWindowManager = ({
         notify([parsed.event], null);
         return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason) };
       }
-      const events = install(parsed.state, "state/loaded");
-      return { ok: true, outcome: "applied", state: parsed.state, events, effects: [], edits: [] };
+      const { state: installed, events } = install(parsed.state, "state/loaded");
+      return { ok: true, outcome: "applied", state: installed, events, effects: [], edits: [] };
     },
 
     /**
@@ -1139,17 +1176,20 @@ export const createWindowManager = ({
   };
 
   /** Make `next` the present as a new baseline (a history step when history is on), render, notify. */
-  const install = (next, type) => {
+  const install = (given, type) => {
     const before = getState();
+    // Continuous rule policies are brought in step first, so a restored state is consistent the moment it is installed.
+    const { state: next, events: policyEvents } = settlePolicies(given);
+    noteRules(next);
     history = historyOn ? record(history, next) : { ...history, present: next };
     entries.push({ load: next });
     undone = [];
     transient = 0;
     redoBase = undefined;
-    const events = [{ type }, ...focusChange(before, next)];
+    const events = [{ type }, ...policyEvents, ...focusChange(before, next)];
     render();
     notify(events, null);
-    return events;
+    return { state: next, events };
   };
 
   // `dispose()` / `[Symbol.dispose]()`: stop for good. Idempotent. Pending commits are dropped (the scheduler's own
@@ -1158,7 +1198,7 @@ export const createWindowManager = ({
   // keep working. The renderers given to it are the caller's: they are detached, not destroyed.
   makeDisposable(api, () => {
     disposed = true;
-    schedule.cancel?.();
+    if (typeof lastToken?.cancel === "function") lastToken.cancel();
     for (const sub of subs) sub.close();
     subs.clear();
     rendererMap.clear();

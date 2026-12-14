@@ -61,7 +61,7 @@ Entry points: `@johnhenry/window-algebra` (everything pure, plus the manager), `
 
 **Upgrading from 0.1.x:** `wm.move` and `wm.resize` take an object patch now (a breaking change; the commands are unchanged), window rules carry stable ids (`STATE_VERSION` 3), and `subscribe` is a little stricter. Everything else is additive: disposal (`dispose()`, `using`), `observe`/`observeWindow`/`observeSelector`, `snapshot`/`restoreState`/`clone`/`reset`, individual rule handles. See [Migrating to 0.2.0](docs/migration/0.2.0.md).
 
-**TypeScript:** every entry point ships declarations (a `types` condition on each export), with `Command` and `Event` as discriminated unions keyed by `type` and exact payloads for all 65 commands. No build step and no `@types` package. See [TypeScript types](docs/api/types.md).
+**TypeScript:** every entry point ships declarations (a `types` condition on each export), with `Command` and `Event` as discriminated unions keyed by `type` and exact payloads for all 66 commands. No build step and no `@types` package. See [TypeScript types](docs/api/types.md).
 
 ## Quick start
 
@@ -171,7 +171,7 @@ const out = update(state, { type: "window/create", id: "editor" });
 // out.effects → [{ type: "render" }, { type: "focus", id: "editor" }]
 ```
 
-The 65 built-in commands (`COMMANDS`), each documented with payload, events, effects and rejections in [Commands](docs/api/commands.md):
+The 66 built-in commands (`COMMANDS`), each documented with payload, events, effects and rejections in [Commands](docs/api/commands.md):
 
 - **Windows:** `window/create`, `window/close` (cascades to child windows), `window/focus`, `window/blur`, `focus/next`, `focus/previous`, `window/raise`, `window/lower`, `window/set-layer`, `window/move`, `window/resize`, `window/set-mode`, `window/toggle-floating`, `window/minimize`, `window/maximize`, `window/fullscreen`, `window/restore`, `window/toggle-maximize`, `window/toggle-fullscreen`, `window/pop-out`, `window/pop-in`, `window/set-title`, `window/set-constraints`, `window/swap`, `window/promote`, `window/move-to-workspace`, `window/set-urgent`, `focus/urgent`
 - **Drag and drop:** `window/drop`, `window/detach`, `window/swap-next`, `window/swap-previous`, `window/move-before`, `window/move-after`, `window/set-draggable`
@@ -252,7 +252,7 @@ See [Framework bindings](docs/api/bindings.md).
 | Page | |
 | --- | --- |
 | [State](docs/api/state.md) | state shape, records, constants, every `config` key and default |
-| [Commands](docs/api/commands.md) | all 65 commands: payloads, events, effects, rejections |
+| [Commands](docs/api/commands.md) | all 66 commands: payloads, events, effects, rejections |
 | [Events](docs/api/events.md) | all 47 event types and the two effects |
 | [Queries](docs/api/queries.md) | visibility, focus, stacking, rules, `presentationContext` |
 | [Layout algebra](docs/api/algebra.md) | primitives, options, validation, transforms |

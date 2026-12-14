@@ -67,13 +67,14 @@ export const attachStage = (host, options = {}) => {
     () => {
       live = false;
       if (ownsSchedule) schedule.cancel();
-      popoutsHandle?.dispose();
-      syncHandle?.dispose();
+      // Last in, first out: the reverse of the order they were made in above.
       paletteHandle?.dispose();
-      directionHandle?.dispose();
-      unsubscribe();
+      syncHandle?.dispose();
       detachInput.dispose();
+      popoutsHandle?.dispose();
+      unsubscribe();
       renderer.dispose();
+      directionHandle?.dispose();
     },
     ["detach"],
   );

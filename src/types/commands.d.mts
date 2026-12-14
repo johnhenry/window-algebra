@@ -1,7 +1,7 @@
 /**
  * Every built-in command, as a discriminated union keyed by `type`, with the
  * exact payload each one takes. `Command` is what `update` and `wm.dispatch`
- * accept; `COMMANDS` (a runtime array) lists the same 58 types, and a test
+ * accept; `COMMANDS` (a runtime array) lists the same 66 types, and a test
  * keeps the two in step.
  */
 import type {
@@ -185,6 +185,15 @@ export interface WindowSetDraggable extends CommandMeta {
   id: string;
   /** Anything but `false` means draggable. */
   draggable?: boolean;
+}
+/**
+ * Hand a continuous-rule field a user's edit has been holding back to the rules (see `Rule.lifetime`). The rules take
+ * it at once if they still match. `unchanged` when the field is not overridden.
+ */
+export interface WindowReleaseOverride extends CommandMeta {
+  type: "window/release-override";
+  id: string;
+  field: "draggable" | "constraints";
 }
 export interface WindowSetSticky extends CommandMeta {
   type: "window/set-sticky";
@@ -371,16 +380,22 @@ export interface LayoutToggle extends CommandMeta {
 /** `config/set` takes the patch as the command's own fields. */
 export interface ConfigSet extends CommandMeta, ConfigPatch {
   type: "config/set";
+  /** Set by the manager when `rules` is given (see `RulesSet`). Leave it out. */
+  ruleSeq?: number;
 }
 export interface RulesSet extends CommandMeta {
   type: "rules/set";
   rules: Rule[];
+  /** Set by the manager: its high-water mark, so generated rule ids are never reused. Leave it out. */
+  ruleSeq?: number;
 }
 /** Add one rule. `index` is where it ends up (default: the end). */
 export interface RuleAdd extends CommandMeta {
   type: "rule/add";
   rule: Rule;
   index?: number;
+  /** Set by the manager: its high-water mark, so a generated rule id is never reused. Leave it out. */
+  ruleSeq?: number;
 }
 /** Replace a rule's definition, keeping its id and place; `enabled` stays as it was unless the new rule says. */
 export interface RuleReplace extends CommandMeta {
@@ -442,6 +457,7 @@ export type Command =
   | WindowPopIn
   | WindowSetTitle
   | WindowSetDraggable
+  | WindowReleaseOverride
   | WindowSetSticky
   | WindowToggleSticky
   | WindowSwap

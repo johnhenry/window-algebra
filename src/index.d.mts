@@ -393,7 +393,7 @@ export function reduce<E extends Extensions, const C extends CustomCommand>(stat
 export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers): State;
 export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>): State;
 export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never): State;
-/** The 58 built-in command types, in the order the docs follow. */
+/** The 66 built-in command types, in the order the docs follow. */
 export const COMMANDS: readonly CommandType[];
 
 // ------------------------------------------------------------------ derive
@@ -710,6 +710,8 @@ export interface WindowChange {
   window: WindowRecord | undefined;
   previous: WindowRecord | undefined;
   kind: "initial" | "added" | "removed" | "changed";
+  /** `true` on a `"changed"` delivery when the id was closed and created again in the same step: a different window with the same id. */
+  reused?: true;
 }
 declare const ruleHandleBrand: unique symbol;
 /**
@@ -930,6 +932,8 @@ export interface WindowManager<C extends { type: string } = never> {
   moveBefore(id?: WindowTarget, target?: WindowTarget): UpdateResult;
   moveAfter(id?: WindowTarget, target?: WindowTarget): UpdateResult;
   setDraggable(id: WindowTarget, draggable?: boolean): UpdateResult;
+  /** Hand a continuous-rule field (`"draggable"` or `"constraints"`) a user's edit has been holding back to the rules. */
+  clearOverride(id: WindowTarget, field: "draggable" | "constraints"): UpdateResult;
   setUrgent(id: WindowTarget, urgent?: boolean): UpdateResult;
   moveToWorkspace(id: WindowTarget, workspace: string): UpdateResult;
   toScratchpad(id: WindowTarget, rest?: Partial<Command>): UpdateResult;

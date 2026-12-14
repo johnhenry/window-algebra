@@ -6,7 +6,9 @@
  *     set:   { mode?, layer?, workspace?, placement?, status?, draggable?, constraints?, anchor? },
  *     enabled?, priority?, lifetime? }
  *
- * - `id` is the rule's stable handle (assigned by the core when absent, never reused by a generated id).
+ * - `id` is the rule's stable handle (assigned by the core when absent as `rule-<n>`; a generated id is not handed
+ *   out again by the counter, `state.ruleSeq`, which only goes up. Undo, `reset` and `load` can take a state's counter
+ *   back; the manager keeps a high-water mark over all of them, see `docs/api/manager.md`).
  * - `enabled` (default true): a disabled rule stays in the list and matches nothing it would apply.
  * - `priority` (default 0): rules apply from the lowest priority to the highest, so a higher one wins field by
  *   field; equal priorities keep list order (a later rule wins a tie).
@@ -126,15 +128,26 @@ const hasDuplicateIds = (rules) => {
   return false;
 };
 
+/** The `n` of a `rule-<n>` id, else 0. */
+const suffixOf = (id) => {
+  const match = typeof id === "string" ? /^rule-(\d+)$/.exec(id) : null;
+  return match ? Number(match[1]) : 0;
+};
+
+/** The largest generated-looking number among `rules`' ids (the manager's high-water mark reads this too). */
+export const highestRuleNumber = (rules) => (rules ?? []).reduce((high, rule) => Math.max(high, suffixOf(rule?.id)), 0);
+
 /**
  * Give every rule an id and its canonical form. Rules with an id keep it (that is how a bulk replacement keeps a
- * handle valid); the others get `rule-<n>` from the state's `ruleSeq` counter, which only goes up, so a removed
- * rule's generated id is never handed out again. Returns `{ rules, seq }`, or `{ reason }` for repeated ids.
+ * handle valid); the others get `rule-<n>`, counting up from the largest of the state's `ruleSeq`, `floor` (the
+ * `ruleSeq` a command carries: the manager's high-water mark) and any `rule-<n>` id given explicitly, so a removed
+ * rule's id, generated or chosen, is not handed out again by the counter. Returns `{ rules, seq }`, or
+ * `{ reason }` for repeated ids.
  */
-export const assignRuleIds = (state, rules) => {
+export const assignRuleIds = (state, rules, floor = 0) => {
   if (hasDuplicateIds(rules)) return { reason: "duplicate-rule-id" };
   const taken = new Set(rules.filter((rule) => rule.id !== undefined).map((rule) => rule.id));
-  let seq = state.ruleSeq ?? 0;
+  let seq = Math.max(state.ruleSeq ?? 0, Number.isInteger(floor) && floor > 0 ? floor : 0, highestRuleNumber(rules));
   const out = rules.map((rule) => {
     if (rule.id !== undefined) return canonical(rule, rule.id);
     let id;

@@ -1,5 +1,5 @@
 import { createWindowManager, createState, rulesFor, listRules, effectiveRules } from "../../src/index.mjs";
-import type { Observation, WindowChange, RuleHandle, RuleView, Rule, AddRuleResult, StagedManager, Disposer, State, WindowRecord } from "../../src/index.mjs";
+import type { UpdateResult, Observation, WindowChange, RuleHandle, RuleView, Rule, AddRuleResult, StagedManager, Disposer, State, WindowRecord } from "../../src/index.mjs";
 import { attachInput, createDomRenderer, createFrameScheduler, attachSync } from "../../src/browser/index.mjs";
 import { attachStage } from "../../src/bindings/element.mjs";
 
@@ -120,3 +120,15 @@ frame.flush();
   using handle = attachStage(host, { wm });
   void handle;
 }
+
+// review fixes: overrides, reused ids, scheduler tokens
+const released: UpdateResult = wm.clearOverride("w", "draggable");
+void released;
+// @ts-expect-error only the continuous fields can be released
+wm.clearOverride("w", "layer");
+wm.observeWindow("w", (change) => {
+  const reused: true | undefined = change.reused;
+  void reused;
+});
+const frameToken = frame(() => {});
+frameToken.cancel();

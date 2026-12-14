@@ -47,6 +47,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `window/dropped` | `id`, `target`, `zone`, `op`, `workspace`, `tiled?` (`true` when a floating window joined the layout) | `window/drop` |
 | `window/reordered` | `id`, `target`, `position` (`"before"`/`"after"`) | `window/move-before`, `window/move-after` |
 | `window/draggable-changed` | `id`, `draggable` | `window/set-draggable` |
+| `window/override-released` | `id`, `field` | `window/release-override` (then `window/policy-changed` if a rule takes the field) |
 | `window/sticky-changed` | `id`, `sticky` | `window/set-sticky`, `window/toggle-sticky` |
 | `window/urgent-changed` | `id`, `urgent` | `window/set-urgent`; the focus policy (`urgent: false`) when clearing on focus |
 | `window/workspace-changed` | `id`, `workspace` | `window/move-to-workspace` (not emitted for the silent moves inside `workspace/remove`) |
@@ -84,7 +85,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `layout/split-resized` | `workspace`, `path` | `layout/resize-split` |
 | `layout/toggled` | `workspace`, `layout` | `layout/toggle` |
 | `config/changed` | `patch` | `config/set` |
-| `rules/changed` | `rules` | `rules/set`, and every `rule/*` command that changes the list (after its own event) |
+| `rules/changed` | `rules` | `rules/set`, `config/set` with `rules`, and every `rule/*` command that changes the list (after its own event) |
 | `rule/added` | `id`, `index` | `rule/add` |
 | `rule/replaced` | `id`, `index` | `rule/replace` |
 | `rule/removed` | `id`, `index` (where it was) | `rule/remove` |

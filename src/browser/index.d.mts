@@ -53,14 +53,24 @@ export function createSurfaceRegistry(initial?: Record<string, Surface>): Surfac
 
 // ------------------------------------------------------------------ schedulers
 
+/** Cancels the one task it came from: a no-op once that task ran or another task replaced it. */
+export interface TaskToken {
+  cancel(): void;
+}
 /** A scheduler that can drop or run its pending task. */
-export interface FrameScheduler extends Scheduler {
+export interface FrameScheduler {
+  /** Schedule a task; the token cancels this task and no other. */
+  (task: () => void): TaskToken;
   /** Drop the pending task (and its frame): nothing runs. */
   cancel(): void;
   /** Run the pending task now, if there is one. */
   flush(): void;
 }
-/** Coalesce commits to one per frame (only the most recently scheduled task runs). `cancelFrame` undoes `requestFrame`'s return value. */
+/**
+ * Coalesce commits to one per frame (only the most recently scheduled task runs). `cancelFrame` undoes `requestFrame`'s
+ * return value; it defaults to the matching browser/timer cancel only when `requestFrame` is the default too (a custom
+ * `requestFrame` alone is never given a cancel that did not make its handle).
+ */
 export function createFrameScheduler(requestFrame?: (task: () => void) => unknown, cancelFrame?: (handle: any) => void): FrameScheduler;
 /** Run tasks immediately. */
 export function immediateScheduler(task: () => void): void;

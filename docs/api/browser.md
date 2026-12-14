@@ -352,7 +352,7 @@ Every handle the browser edge returns follows one convention (the manager's side
 
 | Export | Description |
 | --- | --- |
-| `createFrameScheduler(requestFrame?, cancelFrame?)` | Coalesces commits: many scheduled tasks within a frame run only the **most recent** one, on the next `requestAnimationFrame` (or a 16 ms `setTimeout` without one). Pass it as the manager's `schedule` so a burst of commands produces one DOM commit per frame. It also has `cancel()` (drop the pending task and its frame: nothing runs) and `flush()` (run the pending task now); `cancelFrame` undoes `requestFrame`'s return value (the browser's own by default). |
+| `createFrameScheduler(requestFrame?, cancelFrame?)` | Coalesces commits: many scheduled tasks within a frame run only the **most recent** one, on the next `requestAnimationFrame` (or a 16 ms `setTimeout` without one). Pass it as the manager's `schedule` so a burst of commands produces one DOM commit per frame. `schedule(task)` returns a token `{ cancel() }` that drops that one task (nothing when it already ran or was replaced), so a consumer never cancels another's. It also has `cancel()` (drop the pending task and its frame: nothing runs) and `flush()` (run the pending task now); `cancelFrame` undoes `requestFrame`'s return value. It defaults to the browser's own cancel only when `requestFrame` is the default too: a custom `requestFrame` without a `cancelFrame` is never handed a foreign cancel, and cancelling just marks the task cancelled. |
 | `immediateScheduler(task)` | Runs the task immediately (the manager's default; also for tests and server rendering). |
 
 ## `attachPopouts`

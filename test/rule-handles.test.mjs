@@ -237,9 +237,11 @@ describe("continuous policies (#27)", () => {
     assert.equal(events.windows.t.draggable, undefined, "never silently re-applied");
     state = run(state, { type: "rule/toggle", id: "pin" });
     assert.equal(state.windows.t.draggable, undefined);
-    assert.equal(state.windows.t.policy, undefined, "the match ended: the override marker is forgotten");
+    assert.deepEqual(state.windows.t.policy, { draggable: { overridden: true } }, "the match ended: the override marker stays, as long as the window does");
     state = run(state, { type: "rule/toggle", id: "pin" });
-    assert.equal(state.windows.t.draggable, false, "a fresh match starts afresh");
+    assert.equal(state.windows.t.draggable, undefined, "a new match does not take the user's edit back");
+    state = run(state, { type: "window/release-override", id: "t", field: "draggable" });
+    assert.equal(state.windows.t.draggable, false, "only an explicit release hands the field back to the rules");
   });
 
   test("when the match ends the user's own value is never reset", () => {
@@ -248,7 +250,7 @@ describe("continuous policies (#27)", () => {
     assert.deepEqual(state.windows.t.constraints, { minWidth: 250, minHeight: 100 });
     state = run(state, { type: "rule/remove", id: "pin" });
     assert.deepEqual(state.windows.t.constraints, { minWidth: 250, minHeight: 100 });
-    assert.equal(state.windows.t.policy, undefined);
+    assert.deepEqual(state.windows.t.policy, { constraints: { overridden: true } });
   });
 
   test("a field the create command set itself is the user's, not the rule's", () => {
@@ -256,7 +258,7 @@ describe("continuous policies (#27)", () => {
     assert.equal(state.windows.own.draggable, undefined);
     assert.deepEqual(state.windows.own.policy.draggable, { overridden: true });
     const gone = run(state, { type: "rule/remove", id: "pin" });
-    assert.equal(gone.windows.own.policy, undefined);
+    assert.deepEqual(gone.windows.own.policy, { draggable: { overridden: true } }, "the creator's claim lasts as long as the window");
   });
 
   test("priority and list order decide between continuous rules; constraints merge", () => {

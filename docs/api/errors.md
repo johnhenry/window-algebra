@@ -60,6 +60,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
+| `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |
 | `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder`, `rule/add`, `rule/move` |
 | `invalid-weights` | `layout/resize-split` |
 | `missing-value` | `layout/resize-split` |

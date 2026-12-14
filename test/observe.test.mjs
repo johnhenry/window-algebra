@@ -87,19 +87,19 @@ describe("observeWindow: one window by id or reference (#29)", () => {
     assert.equal(seen[1].previous, undefined);
   });
 
-  test("close and re-create inside one transaction is a change (or nothing if the record came back equal)", () => {
+  test("close and re-create inside one transaction is a change, marked `reused`", () => {
     const wm = rig();
     const { seen } = collect(wm, "a");
     wm.transaction((s) => {
       s.close("a");
       s.create({ id: "a", mode: "floating", placement: { x: 10, y: 10, width: 200, height: 100 } });
     });
-    assert.equal(seen.length, 0, "an equal record is no change");
+    assert.deepEqual(seen.map((c) => [c.kind, c.reused]), [["changed", true]], "an equal record is still a different window: it says `reused`");
     wm.transaction((s) => {
       s.close("a");
       s.create({ id: "a", mode: "floating", title: "again" });
     });
-    assert.deepEqual(seen.map((c) => c.kind), ["changed"]);
+    assert.deepEqual(seen.map((c) => c.kind), ["changed", "changed"]);
   });
 
   test("undo and redo restore a window: the target hears added, changed and removed", () => {

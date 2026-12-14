@@ -5,17 +5,21 @@
  * A policy governs one field of a window (`draggable`, `constraints`; see `CONTINUOUS_FIELDS`). The window record
  * keeps a *lease* per governed field in `window.policy`:
  *
- *   { rule, base, applied }   the rule wrote `applied` over `base`; the field is still the rule's
- *   { overridden: true }      someone else changed the field since: the rule leaves it alone
+ *   { rule, base, applied, size? }   the rule wrote `applied` over `base`; the field is still the rule's
+ *                                    (`constraints`: `size` is `{ from, to }`, the width/height before the clamp
+ *                                    and after it)
+ *   { overridden: true }             someone else changed the field since: the rules leave it alone
  *
  * - Applying: a matching, enabled continuous rule writes its value (the highest priority wins; `constraints`
  *   merge across rules, one level deep) and records the lease. Where a create command set the field itself,
  *   the field starts out `overridden`.
- * - Manual overrides: when the field no longer equals `applied`, the lease becomes `overridden`; the rule does not
- *   write it again while it keeps matching, whatever its priority or edits.
+ * - Manual overrides: when the field no longer equals `applied`, the lease becomes `overridden`. An override
+ *   lasts as long as the window does: disabling or removing the rule, the window ceasing to match and matching
+ *   again, a replaced rule list, none of it takes the field back. Only `window/release-override` (`wm.clearOverride`)
+ *   hands it to the rules again. A user's value is never reset.
  * - Match ending (the rule is disabled or removed, or the window stops matching): a lease whose field still
- *   equals `applied` is given back (`base` is restored); an overridden one is only forgotten, so a later match
- *   starts afresh. A user's value is never reset.
+ *   equals `applied` is given back (`base` is restored; for `constraints` also the size from before the clamp, if the
+ *   user has not resized since); a lease whose field changed is simply let go.
  */
 import { same } from "./diff.mjs";
 import { constrainSize } from "../geometry/rect.mjs";
@@ -54,6 +58,8 @@ const desiredFor = (state, win) => {
   return desired;
 };
 
+const sizeOf = (placement) => ({ width: placement?.width, height: placement?.height });
+
 const reconcileWindow = (state, win, events) => {
   let next = win;
   const leases = { ...(win.policy ?? {}) };
@@ -66,10 +72,13 @@ const reconcileWindow = (state, win, events) => {
     const note = (change, extra = {}) => events.push({ type: "window/policy-changed", id: win.id, field, change, ...extra });
     if (!want) {
       if (!lease) continue;
-      delete leases[field];
+      // An override stays for as long as the window exists: it is what keeps a user's edit won.
       if (lease.overridden) continue;
+      delete leases[field];
       if (same(current, lease.applied)) {
         next = access.write(next, lease.base);
+        // The size the clamp changed goes back, unless the user has resized the window since.
+        if (lease.size && same(sizeOf(next.placement), lease.size.to)) next = { ...next, placement: { ...next.placement, ...lease.size.from } };
         note("withdrawn", { rule: lease.rule });
       } else note("released", { rule: lease.rule });
       continue;
@@ -94,8 +103,17 @@ const reconcileWindow = (state, win, events) => {
       note("updated", { rule: want.rule });
     }
   }
-  if (next.constraints !== win.constraints) {
-    next = { ...next, placement: { ...next.placement, ...constrainSize(next.placement, next.constraints) } };
+  if (next.constraints !== win.constraints && leases.constraints && !leases.constraints.overridden) {
+    // Clamp from the size the window had before the rule first clamped it (when the user has not resized since),
+    // so a looser limit grows it back and taking the rule away can give the old size back.
+    const before = win.policy?.constraints?.size;
+    const now = sizeOf(next.placement);
+    const from = before && same(now, before.to) ? before.from : now;
+    const start = { ...next.placement, ...from };
+    const placement = { ...start, ...constrainSize(start, next.constraints) };
+    next = { ...next, placement };
+    const to = sizeOf(placement);
+    leases.constraints = same(from, to) ? { ...leases.constraints } : { ...leases.constraints, size: { from, to } };
   }
   if (Object.keys(leases).length === 0) {
     if (next.policy === undefined) return next;
@@ -103,6 +121,15 @@ const reconcileWindow = (state, win, events) => {
     return rest;
   }
   return same(leases, win.policy) ? next : { ...next, policy: leases };
+};
+
+/**
+ * `state` with every continuous policy brought in step, as `{ state, events }` (the same state when nothing moves).
+ * For a state that arrives whole (`load`, `restoreState`, a manager created over a state), where no command ran.
+ */
+export const settlePolicies = (state) => {
+  const out = reconcilePolicies({ ...state, config: { ...state.config, rules: null }, windows: {} }, state);
+  return out ?? { state, events: [] };
 };
 
 /**

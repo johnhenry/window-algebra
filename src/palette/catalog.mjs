@@ -69,6 +69,7 @@ export const COMMAND_CATALOG = Object.freeze({
   "window/pop-out": entry("Pop window out", "State", [win(undefined, { where: "shown" })], { requires: ["window"], keywords: "detach separate browser window" }),
   "window/pop-in": entry("Pop window back in", "State", [win(undefined, { where: "poppedOut" })], { requires: ["poppedOut"] }),
   "window/set-title": entry("Rename window", "Windows", [win(), text("title", "New title")], { requires: ["window"], keywords: "title" }),
+  "window/release-override": entry("Give a field back to the rules", "Windows", [win(), text("field", "Field (draggable or constraints)", { default: "draggable" })], { requires: ["window"], keywords: "policy rule override" }),
   "window/set-draggable": entry("Pin or unpin window", "Windows", [win(), bool("draggable", "Draggable", { default: false })], { requires: ["window"], keywords: "lock" }),
   "window/set-sticky": entry("Set window sticky", "Windows", [win(), opt(bool("sticky", "Sticky", { default: true }))], { requires: ["window"] }),
   "window/toggle-sticky": entry("Toggle sticky", "Windows", [win()], { requires: ["window"] }),

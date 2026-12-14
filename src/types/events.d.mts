@@ -30,6 +30,7 @@ export type RejectionReason =
   | "invalid-constraints"
   | "invalid-path"
   | "invalid-index"
+  | "invalid-field"
   | "invalid-weights"
   | "missing-value"
   | "missing-weights"
@@ -190,6 +191,12 @@ export interface WindowDraggableChanged {
   type: "window/draggable-changed";
   id: string;
   draggable: boolean;
+}
+/** A user's edit stopped holding a continuous-rule field back (`window/release-override`); the rules may take it again. */
+export interface WindowOverrideReleased {
+  type: "window/override-released";
+  id: string;
+  field: ContinuousField;
 }
 export interface WindowStickyChanged {
   type: "window/sticky-changed";
@@ -397,6 +404,7 @@ export type UpdateEvent =
   | WindowDropped
   | WindowReordered
   | WindowDraggableChanged
+  | WindowOverrideReleased
   | WindowStickyChanged
   | WindowUrgentChanged
   | WindowWorkspaceChanged

@@ -12,7 +12,7 @@ A command is a plain object that expresses intent: `{ type: "window/focus", id: 
 - [Stacking](#stacking): [`window/raise`](#windowraise), [`window/lower`](#windowlower), [`window/set-layer`](#windowset-layer)
 - [Geometry and mode](#geometry-and-mode): [`window/move`](#windowmove), [`window/resize`](#windowresize), [`window/set-mode`](#windowset-mode), [`window/detach`](#windowdetach), [`window/toggle-floating`](#windowtoggle-floating), [`window/set-constraints`](#windowset-constraints)
 - [Status](#status): [`window/minimize`](#windowminimize), [`window/maximize`](#windowmaximize), [`window/fullscreen`](#windowfullscreen), [`window/restore`](#windowrestore), [`window/toggle-maximize`](#windowtoggle-maximize), [`window/toggle-fullscreen`](#windowtoggle-fullscreen), [`window/pop-out`](#windowpop-out), [`window/pop-in`](#windowpop-in)
-- [Properties](#properties): [`window/set-title`](#windowset-title), [`window/set-draggable`](#windowset-draggable), [`window/set-sticky`](#windowset-sticky), [`window/toggle-sticky`](#windowtoggle-sticky)
+- [Properties](#properties): [`window/set-title`](#windowset-title), [`window/set-draggable`](#windowset-draggable), [`window/release-override`](#windowrelease-override), [`window/set-sticky`](#windowset-sticky), [`window/toggle-sticky`](#windowtoggle-sticky)
 - [Order within a layout](#order-within-a-layout): [`window/swap`](#windowswap), [`window/promote`](#windowpromote), [`window/drop`](#windowdrop), [`window/swap-next`](#windowswap-next), [`window/swap-previous`](#windowswap-previous), [`window/move-before`](#windowmove-before), [`window/move-after`](#windowmove-after)
 - [Workspaces and the scratchpad](#workspaces-and-the-scratchpad): [`window/move-to-workspace`](#windowmove-to-workspace), [`window/to-scratchpad`](#windowto-scratchpad), [`scratchpad/toggle`](#scratchpadtoggle), [`window/from-scratchpad`](#windowfrom-scratchpad), [`workspace/create`](#workspacecreate), [`workspace/activate`](#workspaceactivate), [`workspace/remove`](#workspaceremove), [`workspace/rename`](#workspacerename), [`workspace/reorder`](#workspacereorder), [`workspace/move-to-output`](#workspacemove-to-output)
 - [Outputs](#outputs): [`output/create`](#outputcreate), [`output/remove`](#outputremove), [`output/focus`](#outputfocus), [`output/reorder`](#outputreorder)
@@ -29,7 +29,7 @@ update(state, command, extensions?, options?) → { ok, outcome, state, events, 
 batch(state, commands, extensions?, options?) → the same, all or nothing, plus { steps } / { failed, steps }
 reduce(state, command, extensions?) → state          // update(...).state
 replay(state, commands, extensions?) → state         // migrate(state), then reduce each command
-COMMANDS                                              // frozen array of the 58 built-in command types
+COMMANDS                                              // frozen array of the 66 built-in command types
 ```
 
 - `ok`, `outcome`, `edits`, `reason`, `category`, `change`: the result contract, see [Results](./manager.md#results-ok-outcome-edits-change). `outcome` is `applied`, `adjusted`, `unchanged` or `rejected`. A result whose state equals the input (deep) is `unchanged` and returns the input reference. `options.context` adds the `change` summary.
@@ -42,7 +42,7 @@ COMMANDS                                              // frozen array of the 58 
 
 `batch(state, commands, extensions?, options?)` applies the commands in order against the staged state. If one is rejected the original state comes back with no effects and `failed: { index, command, reason, category }` (later commands do not run); on success the events are concatenated, effects de-duplicated (one `render`) and `steps` lists what each command did.
 
-`COMMANDS` is `Object.keys` of the built-in handler table, 58 entries, in the order the sections below follow.
+`COMMANDS` is `Object.keys` of the built-in handler table, 66 entries, in the order the sections below follow.
 
 ## Shared behaviour
 
@@ -404,6 +404,18 @@ Pins (`draggable: false`) or unpins (anything else, including omitted) a window.
 - **Events:** `window/draggable-changed { id, draggable }`.
 - **Effects:** `render`.
 - **Rejections:** `unknown-window`.
+
+### `window/release-override`
+
+```js
+{ type: "window/release-override", id, field }
+```
+
+Hands a field that a user's edit has been holding back (a continuous-[rule](./queries.md#rules) override, which otherwise lasts as long as the window) to the rules again. If a continuous rule still matches, it takes the field at once. `field` is `draggable` or `constraints`. `unchanged` when the field is not overridden. Manager: `wm.clearOverride(id, field)`.
+
+- **Events:** `window/override-released { id, field }`, then `window/policy-changed` when a rule takes the field.
+- **Effects:** `render`.
+- **Rejections:** `unknown-window`, `invalid-field`.
 
 ### `window/set-sticky`
 
@@ -825,9 +837,9 @@ Shallow-patches `state.config` with every field of the command except `type`. A 
 
 Replaces `config.rules` wholesale (it is shorthand for `config/set { rules }`, and the way to keep the old bulk form). Creation rules apply to windows created afterwards, not to existing ones; continuous rules are reconciled with the new list at once. See [Queries › Rules](./queries.md#rules) for the rule shape.
 
-**What bulk replacement invalidates.** A rule you give with an `id` keeps it: handles to it stay valid and its continuous policies stay in force. A rule without one gets a fresh `rule-<n>` (the counter only goes up). Every old id missing from the new list is gone: its handle is stale (operations are rejected `unknown-rule`), and the fields its continuous policies still held are given back (a user's own value is left alone). To keep a rule across a replacement, give it its id.
+**What bulk replacement invalidates.** A rule you give with an `id` keeps it: handles to it stay valid and its continuous policies stay in force. A rule without one gets a fresh `rule-<n>` (the counter only goes up; the manager's `ruleSeq` high-water mark, carried on the command, keeps it from reusing one after undo, `reset` or `load`). Every old id missing from the new list is gone: its handle is stale (operations are rejected `unknown-rule`), and the fields its continuous policies still held are given back (a user's own value is left alone). To keep a rule across a replacement, give it its id.
 
-- **Events:** `rules/changed { rules }` (the stored rules, with ids), then `window/policy-changed` for each window field a continuous rule took or gave back.
+- **Events:** `rules/changed { rules }` (the stored rules, with ids), then `window/policy-changed` for each window field a continuous rule took or gave back. `config/set { rules }` emits the same `rules/changed` after its `config/changed`.
 - **Effects:** `render`.
 - **Rejections:** `invalid-rules`, `duplicate-rule-id`.
 

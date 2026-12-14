@@ -603,6 +603,21 @@ const handlers = {
     ], [RENDER]);
   },
 
+  /**
+   * Hand a field a user's edit has been holding back to the continuous rules again (`{ id, field }`). The rules
+   * take it at once if they still match; nothing else ever lifts an override. `unchanged` when the field is not overridden.
+   */
+  "window/release-override"(state, command) {
+    const win = state.windows[command.id];
+    if (!win) return rejected(state, command, "unknown-window");
+    if (!CONTINUOUS_FIELDS.includes(command.field)) return rejected(state, command, "invalid-field");
+    if (!win.policy?.[command.field]?.overridden) return result(state);
+    const { [command.field]: _released, ...rest } = win.policy;
+    const { policy: _old, ...plain } = win;
+    const next = { ...state, windows: { ...state.windows, [win.id]: Object.keys(rest).length ? { ...plain, policy: rest } : plain } };
+    return result(next, [{ type: "window/override-released", id: win.id, field: command.field }], [RENDER]);
+  },
+
   "window/set-constraints"(state, command) {
     const win = state.windows[command.id];
     if (!win) return rejected(state, command, "unknown-window");
@@ -1161,7 +1176,7 @@ const handlers = {
 
   /** Shallow patch; plain-object values (drag, defaultPlacement) merge one level deep. */
   "config/set"(state, command) {
-    const { type: _type, ...patch } = command;
+    const { type: _type, ruleSeq: floor, ...patch } = command;
     if (Object.keys(patch).some((key) => !CONFIG_KEYS.includes(key))) return rejected(state, command, "invalid-config");
     if (patch.focusRaises !== undefined && typeof patch.focusRaises !== "boolean") return rejected(state, command, "invalid-config");
     if (patch.direction !== undefined && patch.direction !== "ltr" && patch.direction !== "rtl") return rejected(state, command, "invalid-config");
@@ -1203,18 +1218,19 @@ const handlers = {
     }
     let next = { ...state, config };
     if (patch.rules !== undefined) {
-      const assigned = assignRuleIds(state, patch.rules);
+      const assigned = assignRuleIds(state, patch.rules, floor);
       if (assigned.reason) return rejected(state, command, assigned.reason);
       next = { ...next, config: { ...config, rules: assigned.rules }, ruleSeq: assigned.seq };
     }
-    return result(next, [{ type: "config/changed", patch }], [RENDER]);
+    // `patch` is what was asked for; the stored rules (with their ids) are in `rules/changed`.
+    return result(next, [{ type: "config/changed", patch }, ...(patch.rules === undefined ? [] : [{ type: "rules/changed", rules: next.config.rules }])], [RENDER]);
   },
 
   /** Replace `config.rules` wholesale. Shorthand for `config/set` with just `rules`. */
   "rules/set"(state, command) {
     const { rules } = command;
     if (!validRules(rules)) return rejected(state, command, "invalid-rules");
-    const assigned = assignRuleIds(state, rules);
+    const assigned = assignRuleIds(state, rules, command.ruleSeq);
     if (assigned.reason) return rejected(state, command, assigned.reason);
     return setRules(state, assigned.rules, [], assigned.seq);
   },
@@ -1227,7 +1243,7 @@ const handlers = {
     if (index !== undefined && !(Number.isInteger(index) && index >= 0 && index <= list.length)) return rejected(state, command, "invalid-index");
     if (rule.id !== undefined && findRule(state, rule.id) !== -1) return rejected(state, command, "duplicate-rule-id");
     const at = index ?? list.length;
-    const assigned = assignRuleIds(state, [...list.slice(0, at), rule, ...list.slice(at)]);
+    const assigned = assignRuleIds(state, [...list.slice(0, at), rule, ...list.slice(at)], command.ruleSeq);
     return setRules(state, assigned.rules, [{ type: "rule/added", id: assigned.rules[at].id, index: at }], assigned.seq);
   },
 

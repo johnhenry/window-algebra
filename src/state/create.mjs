@@ -1,6 +1,7 @@
 /**
  * The logical (intent) state of the windowing world. Plain, serializable data.
  */
+import { validRules, assignRuleIds } from "./rules.mjs";
 
 /** Stacking layers, bottom to top. Ordering within a layer lives in `state.stack`. */
 export const LAYERS = Object.freeze(["background", "normal", "top", "modal", "popover", "notification", "system"]);
@@ -154,7 +155,7 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
       snap: { ...DEFAULT_CONFIG.snap, ...config.snap },
       ...(ruled ? { rules: ruled.rules } : {}),
     },
-    /** Counter behind generated rule ids (`rule-<n>`); only goes up, so a removed rule's id is never reused. */
+    /** Counter behind generated rule ids (`rule-<n>`); only goes up within a state's history (the manager's high-water mark covers undo, reset and load). */
     ruleSeq: ruled ? ruled.seq : 0,
     windows: {},
     workspaces: Object.fromEntries(list.map((ws) => [ws.id, ws])),
@@ -181,22 +182,13 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
   };
 };
 
-/** Ids for a rule list given to `createState` (see `assignRuleIds`; duplicates and malformed lists throw). */
+/** Ids and canonical form for a rule list given to `createState` (the same as `rules/set`; a malformed list throws). */
 const numberRules = (rules) => {
   if (!Array.isArray(rules)) throw new TypeError("createState(): config.rules must be an array.");
-  const ids = rules.map((rule) => rule?.id).filter((id) => id !== undefined);
-  if (new Set(ids).size !== ids.length) throw new TypeError("createState(): config.rules has a repeated rule id.");
-  const taken = new Set(ids);
-  let seq = 0;
-  const out = rules.map((rule) => {
-    if (rule?.id !== undefined) return rule;
-    let id;
-    do id = `rule-${++seq}`;
-    while (taken.has(id));
-    taken.add(id);
-    return { id, ...rule };
-  });
-  return { rules: out, seq };
+  if (!validRules(rules)) throw new TypeError("createState(): config.rules holds a malformed rule (unknown keys, bad values, or a continuous rule that sets more than draggable/constraints).");
+  const assigned = assignRuleIds({ ruleSeq: 0 }, rules);
+  if (assigned.reason) throw new TypeError("createState(): config.rules has a repeated rule id.");
+  return assigned;
 };
 
 /** Normalise a window description into a full window record. */
