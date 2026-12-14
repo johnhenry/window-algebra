@@ -34,6 +34,7 @@ export const REASON_CODES = Object.freeze([
   "adjusted", "policy-applied", "policy-limited", "policy-suppressed", "size-limit",
   // rules
   "matched", "effective", "disabled", "creation-only", "governing", "outranked", "overridden-by-user",
+  "claimed-by-user", "displaced", "lease-adjusted", "hidden-in-scratchpad", "anchor-target-missing",
   // a dry-run command's own rejection is reported under its rejection reason (see errors.md)
 ]);
 
@@ -89,6 +90,11 @@ const MESSAGES = {
   "creation-only": ({ rule }) => `Rule "${rule}" applies once, when a window is created; it is no longer in force.`,
   governing: ({ rule, field }) => `Rule "${rule}" governs the window's ${field} now.`,
   outranked: ({ rule, field, by }) => `Rule "${rule}" sets ${field}, but "${by}" outranks it (higher priority, or later in the list on a tie).`,
+  "claimed-by-user": ({ field, keys }) => `The window's own ${field}${keys ? ` (${keys.join(", ")})` : ""} was set when it was created, so no rule governs it.`,
+  displaced: ({ rule, field }) => `Rule "${rule}" holds ${field}, but something else (not the user: another window taking the screen, a removed workspace) moved it; the rule takes it back when it can.`,
+  "lease-adjusted": ({ rule, field }) => `Rule "${rule}" asked for a ${field} that a handler or geometry policy changed; the lease holds what was stored.`,
+  "hidden-in-scratchpad": ({ rule, field }) => `Rule "${rule}" sets ${field}, but the window is hidden in the scratchpad and takes no structural policy.`,
+  "anchor-target-missing": ({ rule }) => `Rule "${rule}" anchors the window to a window that does not exist, so the anchor is not applied.`,
   "overridden-by-user": ({ rule, field }) => `Rule "${rule}" would govern ${field}, but a user's own edit holds it until the override is released.`,
 };
 
@@ -273,6 +279,7 @@ const rulesOf = (state, id) => {
   const winner = {};
   for (const index of continuous) for (const field of Object.keys(rules[index].set ?? {})) winner[field] = rules[index].id;
   const governed = found.governed ?? {};
+  const STRUCTURAL = ["workspace", "mode", "layer", "status", "placement"];
   const matched = found.matching.map((view) => {
     const reasons = [reason("matched", "info", { rule: view.id })];
     if (!view.enabled) reasons.push(reason("disabled", "blocks", { rule: view.id }));
@@ -285,12 +292,19 @@ const rulesOf = (state, id) => {
           const held = governed[field]?.state === "overridden";
           if (held) reasons.push(reason("overridden-by-user", "blocks", { rule: view.id, field }));
           if (winner[field] !== view.id) reasons.push(reason("outranked", "blocks", { rule: view.id, field, by: winner[field] }));
+          else if (!held && governed[field]?.state === "displaced") reasons.push(reason("displaced", "blocks", { rule: view.id, field, current: governed[field].current }));
           else if (!held && governed[field]?.state === "applied") reasons.push(reason("governing", "limits", { rule: view.id, field }));
+          if (winner[field] === view.id && win.policy?.[field]?.requested !== undefined) reasons.push(reason("lease-adjusted", "info", { rule: view.id, field, requested: win.policy[field].requested, applied: win.policy[field].applied }));
+          if (winner[field] === view.id && STRUCTURAL.includes(field) && win.workspace === null) reasons.push(reason("hidden-in-scratchpad", "blocks", { rule: view.id, field }));
+          if (winner[field] === view.id && field === "anchor" && view.set.anchor?.to !== undefined && !Object.hasOwn(state.windows, view.set.anchor.to)) reasons.push(reason("anchor-target-missing", "blocks", { rule: view.id }));
         }
       }
     }
     return { rule: view.id, index: view.index, enabled: view.enabled, priority: view.priority, lifetime: view.lifetime, reasons };
   });
+  // What each governed field is now: a lease, a claim by the user, an override, or a field the system moved away from its rule.
+  const leases = Object.entries(governed).map(([field, g]) => ({ field, ...g, ...(win.policy?.[field]?.requested === undefined ? {} : { requested: win.policy[field].requested }) }));
+  const claimed = leases.filter((l) => l.state === "claimed").map((l) => reason("claimed-by-user", "info", { field: l.field, keys: l.keys }));
   const limiting = matched.filter((entry) => entry.reasons.some((r) => r.code === "governing" && r.field === "constraints")).map((entry) => entry.rule);
   const overridden = matched.flatMap((entry) => entry.reasons.filter((r) => r.code === "outranked" || r.code === "overridden-by-user").map((r) => ({ rule: entry.rule, field: r.field, code: r.code, ...(r.by ? { by: r.by } : {}) })));
   return {
@@ -302,7 +316,8 @@ const rulesOf = (state, id) => {
     suppressed: matched.filter((entry) => !entry.enabled).map((entry) => entry.rule),
     overridden,
     limiting,
-    reasons: matched.flatMap((entry) => entry.reasons),
+    leases,
+    reasons: [...matched.flatMap((entry) => entry.reasons), ...claimed],
   };
 };
 

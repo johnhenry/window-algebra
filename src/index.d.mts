@@ -1097,6 +1097,8 @@ export interface RuleExplanation extends TopicAnswer {
   effective: RuleView[];
   governed: Partial<Record<ContinuousField, GovernedField>>;
   matched: { rule: string; index: number; enabled: boolean; priority: number; lifetime: RuleLifetime; reasons: Reason[] }[];
+  /** Each governed field now: `applied`, `displaced`, `overridden` or `claimed` (see `GovernedField`), with the `requested` value when a handler or policy adjusted the lease. */
+  leases: ({ field: ContinuousField; requested?: unknown } & GovernedField)[];
   /** Ids of matching rules that are disabled. */
   suppressed: string[];
   overridden: { rule: string; field: string; code: "outranked" | "overridden-by-user"; by?: string }[];

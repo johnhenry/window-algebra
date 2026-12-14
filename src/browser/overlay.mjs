@@ -417,6 +417,11 @@ export const createOverlay = ({ root, wm, measure, coordinates, spaces, output, 
     checkAnnotation(annotation);
     const id = annotation.id ?? `annotation-${++seq}`;
     const existing = entries.get(id);
+    // An annotation belongs to whoever drew it: another session (or the overlay itself) cannot take it over by reusing its id.
+    if (existing && existing.session !== session) {
+      const owner = (e) => (e ? (e.name ?? "a session") : "the overlay");
+      throw new TypeError(`Annotation "${id}" belongs to ${owner(existing.session)}; use another id (or remove it first with overlay.remove("${id}")).`);
+    }
     if (existing && (existing.annotation.kind === "handle") !== (annotation.kind === "handle")) drop(existing);
     let entry = entries.get(id);
     if (entry) {

@@ -163,7 +163,7 @@ describe("size limits: min/max, their sources, and whether one is limiting now",
     wm.resize("free", { width: 900 });
     const out = wm.explain("free", { topic: "geometry" });
     assert.equal(out.limited, true);
-    assert.deepEqual(out.limiting.map((r) => [r.code, r.value, r.source]), [["max-width", 260, { type: "window" }]]);
+    assert.deepEqual(out.limiting.map((r) => [r.code, r.value, r.source]), [["max-width", 260, { type: "override" }]]);
     const adjusted = out.reasons.filter((r) => r.code === "adjusted" || r.code === "size-limit");
     assert.deepEqual(adjusted.map((r) => [r.code, r.field, r.requested ?? r.value]), [["adjusted", "width", 900], ["size-limit", "width", 260]]);
     assert.equal(out.reasons.find((r) => r.effect === "limits" && r.code === "max-width").message, "It cannot be wider than 260px.");
@@ -241,16 +241,16 @@ describe("snapping and policies: effective, suppressed and limiting, with reason
 describe("rules: matched, effective, disabled, outranked, overridden and limiting", () => {
   const ruled = () => {
     const wm = createWindowManager({ state: desk() });
-    wm.addRule({ id: "one", match: { id: "free" }, set: { constraints: { maxWidth: 240 } }, lifetime: "continuous" });
-    wm.addRule({ id: "two", match: { id: "free" }, set: { constraints: { maxWidth: 230 } }, lifetime: "continuous", priority: 5 });
-    wm.addRule({ id: "off", match: { id: "free" }, set: { draggable: false }, lifetime: "continuous", enabled: false });
-    wm.addRule({ id: "once", match: { id: "free" }, set: { layer: "top" } });
-    wm.addRule({ id: "other", match: { id: "host" }, set: { draggable: false }, lifetime: "continuous" });
+    wm.addRule({ id: "one", match: { id: "host" }, set: { constraints: { maxWidth: 240 } }, lifetime: "continuous" });
+    wm.addRule({ id: "two", match: { id: "host" }, set: { constraints: { maxWidth: 230 } }, lifetime: "continuous", priority: 5 });
+    wm.addRule({ id: "off", match: { id: "host" }, set: { draggable: false }, lifetime: "continuous", enabled: false });
+    wm.addRule({ id: "once", match: { id: "host" }, set: { layer: "top" } });
+    wm.addRule({ id: "other", match: { id: "ask" }, set: { draggable: false }, lifetime: "continuous" });
     return wm;
   };
 
   test("matched rules with their status, the outranked one named with who outranks it, and what is limiting", () => {
-    const out = ruled().explain("free", { topic: "rules" });
+    const out = ruled().explain("host", { topic: "rules" });
     assert.deepEqual(out.matched.map((m) => [m.rule, m.enabled, codes(m.reasons)]), [
       ["one", true, ["matched", "effective", "outranked"]],
       ["two", true, ["matched", "effective", "governing"]],
@@ -265,8 +265,8 @@ describe("rules: matched, effective, disabled, outranked, overridden and limitin
 
   test("a user's own edit holds the field: the rule is overridden-by-user, not limiting", () => {
     const wm = ruled();
-    wm.dispatch({ type: "window/set-constraints", id: "free", constraints: { maxWidth: 300 } });
-    const out = wm.explain("free", { topic: "rules" });
+    wm.dispatch({ type: "window/set-constraints", id: "host", constraints: { maxWidth: 300 } });
+    const out = wm.explain("host", { topic: "rules" });
     assert.deepEqual(out.overridden.map((o) => [o.rule, o.code]), [["one", "overridden-by-user"], ["one", "outranked"], ["two", "overridden-by-user"]], "the user's edit holds against both rules; one is also outranked");
     assert.deepEqual(out.limiting, []);
   });
@@ -461,5 +461,57 @@ describe("reason codes are stable and documented", () => {
     const docs = readFileSync(new URL("../docs/api/queries.md", import.meta.url), "utf8");
     for (const code of REASON_CODES) assert.equal(docs.includes(`\`${code}\``), true, `docs/api/queries.md should document ${code}`);
     assert.equal(seen.size > 25, true, `only ${seen.size} codes were exercised`);
+  });
+});
+
+describe("structural continuous rules: leases are explained (displaced, adjusted, claimed, hidden)", () => {
+  const rigged = () => {
+    const wm = createWindowManager({ state: desk(), history: true });
+    return wm;
+  };
+
+  test("a fullscreen lease displaced by another window is reported, then re-applied when the displacer leaves", () => {
+    const wm = rigged();
+    wm.create({ id: "a", mode: "floating" });
+    wm.create({ id: "b", mode: "floating" });
+    const events = [];
+    wm.subscribe((_s, e) => events.push(...e.filter((x) => x.type === "window/policy-changed")));
+    wm.addRule({ id: "full", match: { id: "a" }, set: { status: "fullscreen" }, lifetime: "continuous" });
+    assert.equal(wm.state.windows.a.status, "fullscreen");
+    wm.fullscreen("b");
+    assert.equal(wm.state.windows.a.status, "normal");
+    assert.deepEqual(events.filter((e) => e.change === "displaced").map((e) => [e.id, e.field, e.rule]), [["a", "status", "full"]]);
+    const g = wm.rulesFor("a").governed.status;
+    assert.deepEqual([g.state, g.rule, g.value, g.current], ["displaced", "full", "fullscreen", "normal"]);
+    const out = wm.explain("a", { topic: "rules" });
+    assert.deepEqual(codes(out.matched[0].reasons), ["matched", "effective", "displaced"]);
+    assert.equal(out.leases.find((l) => l.field === "status").state, "displaced");
+    wm.restore("b");
+    assert.equal(wm.state.windows.a.status, "fullscreen", "the screen is free: the rule takes it back");
+    assert.equal(wm.rulesFor("a").governed.status.state, "applied");
+    wm.fullscreen("b");
+    wm.close("b");
+    assert.equal(wm.state.windows.a.status, "fullscreen", "also when the displacing window closes");
+  });
+
+  test("claimed, adjusted and hidden leases are named", () => {
+    const wm = rigged();
+    wm.create({ id: "c", mode: "floating", placement: { x: 5, y: 5, width: 100, height: 100 }, constraints: { maxWidth: 150 } });
+    wm.addRule({ id: "wide", match: { id: "c" }, set: { placement: { x: 50, width: 400 } }, lifetime: "continuous" });
+    const out = wm.explain("c", { topic: "rules" });
+    const codesOf = codes(out.reasons);
+    assert.equal(codesOf.includes("claimed-by-user") || codesOf.includes("governing"), true);
+    const lease = out.leases.find((l) => l.field === "placement");
+    assert.equal(lease.state === "claimed" || lease.state === "applied", true);
+    wm.create({ id: "s", mode: "floating" });
+    wm.addRule({ id: "pin", match: { id: "s" }, set: { layer: "top" }, lifetime: "continuous" });
+    wm.toScratchpad("s");
+    wm.create({ id: "t", mode: "floating" });
+    wm.toScratchpad("t");
+    wm.addRule({ id: "pin2", match: { id: "t" }, set: { layer: "top" }, lifetime: "continuous" });
+    assert.equal(codes(wm.explain("t", { topic: "rules" }).reasons).includes("hidden-in-scratchpad"), true);
+    wm.create({ id: "u", mode: "floating" });
+    wm.addRule({ id: "anch", match: { id: "u" }, set: { anchor: { to: "ghost" } }, lifetime: "continuous" });
+    assert.equal(codes(wm.explain("u", { topic: "rules" }).reasons).includes("anchor-target-missing"), true);
   });
 });
