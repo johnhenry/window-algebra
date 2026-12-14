@@ -5,8 +5,10 @@
  * Runs in Node, workers and browsers.
  */
 import type { LayoutNode, ViewNode } from "./types/tree.mjs";
-import type { WindowInspection, WindowExplanation, TopicExplanation, CommandExplanation, ExplainTopic, UnknownWindow, ExplainModule } from "./explain.d.mts";
+import type { WindowInspection, WindowExplanation, TopicExplanation, CommandExplanation, ExplainTopic, UnknownWindow, ExplainModule, ExtensionInspection } from "./explain.d.mts";
 import type {
+  JSONValue,
+  ExtensionEnvelope,
   Bounds,
   BuiltInLayoutSpec,
   Config,
@@ -223,6 +225,62 @@ export type MigrationResult =
   | { ok: false; state: null; version?: number; reason: "invalid-state" | "future-version" | "no-migration-path" };
 /** Upgrade a saved state to `STATE_VERSION`. Never throws. */
 export function migrate(state: unknown): MigrationResult;
+
+// ------------------------------------------------------------------ extension data
+/** What a registration's `validate` answers: `true`, or why not (`reason` ends up in the rejection's `detail.reason`, `detail` is merged into `detail`). */
+export type ExtensionVerdict = true | { reason: string; detail?: Record<string, unknown> };
+/** How a package registers the data it keeps in `state.extensions` under its namespace. */
+export interface ExtensionRegistration<T extends JSONValue = JSONValue> {
+  /** The schema version of the data this registration writes and understands (a non-negative integer). */
+  version: number;
+  /** `true` when the value is acceptable now; called with a copy. A throw or any other answer refuses it. */
+  validate(value: JSONValue): ExtensionVerdict | boolean;
+  /** Bring data written at `fromVersion` (below `version`, 0 when none is recorded) to `version`; called with a copy. Without it, older data refuses the load. */
+  migrate?(fromVersion: number, value: JSONValue): T | JSONValue;
+}
+/** Registrations by namespace: `createWindowManager({ extensionData })`. */
+export type ExtensionDataRegistrations = Record<string, ExtensionRegistration>;
+/** Why the slot (or a value in it) is refused; all are category `invalid`. */
+export type ExtensionRefusalReason = "invalid-state" | "invalid-extension-data" | "future-extension-version" | "limit-exceeded";
+export type ExtensionRefusal = { ok: false; reason: ExtensionRefusalReason; category: "invalid"; detail: Record<string, unknown> };
+/** The registry built from registrations (`createExtensionData`): used by the manager, `createState` and `replay`. */
+export interface ExtensionRegistry {
+  has(namespace: string): boolean;
+  /** The registered version of a namespace, or `undefined`. */
+  version(namespace: string): number | undefined;
+  readonly namespaces: ReadonlyArray<{ readonly namespace: string; readonly version: number }>;
+  readonly size: number;
+  /**
+   * May `value` be stored under `namespace` now? `{ ok: true, value, version }`: `value` is the deep-frozen copy that was checked
+   * (one pass; store that one) and `version` is the registration's (0 for an unregistered namespace); or why not.
+   */
+  check(namespace: string, value: unknown): { ok: true; value: JSONValue; version: number } | ExtensionRefusal;
+  /** `state` with its slot checked and every registered namespace's data migrated to its version and validated (the same reference when nothing changed), or why not. */
+  prepare(state: State): { ok: true; state: State } | ExtensionRefusal;
+  /** Handlers for `extension/set` that validate against the registrations over `base(state, command)`. */
+  handlers(base: (state: State, command: Command) => { state: State; events?: unknown[]; effects?: unknown[]; edits?: unknown[] }): LooseHandlers;
+}
+/** Build (or pass through) the registry for a set of registrations. Throws `TypeError` for a malformed registration. */
+export function createExtensionData(registrations?: ExtensionDataRegistrations | ExtensionRegistry): ExtensionRegistry;
+/**
+ * What a constructor (`createWindowManager({ state })`, `createState`) or `replay(..., { extensionData })` throws for something it
+ * refuses: a `TypeError` carrying the `reason`, `category` and `detail` a rejected `load` would have had.
+ */
+export class WindowAlgebraError extends TypeError {
+  readonly name: "WindowAlgebraError";
+  readonly reason: string;
+  readonly category: "invalid" | "missing" | "conflict" | "failed";
+  readonly detail?: Record<string, unknown>;
+  constructor(message: string, info?: { reason?: string; category?: "invalid" | "missing" | "conflict" | "failed"; detail?: Record<string, unknown> });
+}
+/** The most a namespace's value may take as JSON, in bytes (262144). */
+export const MAX_EXTENSION_BYTES: 262144;
+/** The longest a namespace name may be (128). */
+export const MAX_NAMESPACE_LENGTH: 128;
+/** The most namespaces the slot may hold (64): one more is `limit-exceeded`. */
+export const MAX_EXTENSION_NAMESPACES: 64;
+/** The most the whole slot may take as JSON, in bytes (2097152): more is `limit-exceeded`. */
+export const MAX_EXTENSION_SLOT_BYTES: 2097152;
 /** Migration steps keyed by the version they upgrade from. */
 export const MIGRATIONS: Readonly<Record<number, (state: any) => any>>;
 
@@ -412,9 +470,13 @@ export function reduce(state: State, command: Command, extensions?: LooseHandler
 export function reduce<const C extends { type: string }>(state: State, command: C & CustomOnly<C>, extensions: HandlerMap<C>): State;
 export function reduce<E extends Extensions, const C extends CustomCommand>(state: State, command: C & CustomOnly<C>, extensions: string extends keyof E ? E : never): State;
 /** Replay commands from a state (migrated first). */
-export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers): State;
-export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>): State;
-export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never): State;
+export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers, options?: ReplayOptions): State;
+export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>, options?: ReplayOptions): State;
+export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never, options?: ReplayOptions): State;
+/** `replay` options: `extensionData` (registrations, or a registry) checks the starting state's slot and migrates and validates its registered data first; a start that cannot be prepared throws `WindowAlgebraError`. */
+export interface ReplayOptions {
+  extensionData?: ExtensionDataRegistrations | ExtensionRegistry;
+}
 /** The 66 built-in command types, in the order the docs follow. */
 export const COMMANDS: readonly CommandType[];
 
@@ -594,6 +656,8 @@ export interface StateDiff {
   focusedOutput: ValueChange<string> | null;
   /** Names of the top-level `config` keys that differ. */
   config: string[];
+  /** Namespaces of the extension-data slot: added, removed, and changed (present in both, value differs). */
+  extensions: { added: string[]; removed: string[]; changed: string[] };
 }
 /** A detached, plain-data copy of a state (a function layout spec does not survive). */
 export function snapshot(state: State): State;
@@ -794,6 +858,14 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
    */
   policies?: ReadonlyArray<GeometryPolicy>;
   /**
+   * Registrations for the extension-data slot, by namespace. What is set under a registered namespace is validated and
+   * stamped with its `version`; data in a state that is given, loaded, restored, replayed or cloned is migrated to that
+   * version and validated, and a bad or newer payload refuses the whole state (`invalid-extension-data`,
+   * `future-extension-version`, `invalid-state` for a malformed slot, `limit-exceeded`; a state handed to the constructor is
+   * migrated like `load` and throws `WindowAlgebraError` when refused). Other namespaces are kept untouched.
+   */
+  extensionData?: ExtensionDataRegistrations;
+  /**
    * How many hops of policy `companions` are followed: 1 (the default) is the edited window's own companions, 2 also
    * their companions (a chain a to b to c), up to `MAX_COMPANION_DEPTH`. Throws `TypeError` outside 1 to 16.
    */
@@ -872,6 +944,13 @@ export interface PolicyContext {
   intent: Readonly<GestureIntent> | { readonly kind: "move" | "resize"; readonly phase: "commit"; readonly source: "programmatic"; readonly implicit: true };
   /** A frozen copy of the command: the logged one can never be changed from a policy. */
   command: Readonly<Command>;
+  /** The window the command edits, also when this hook is about one of its companions (`id`). */
+  root: string;
+  /**
+   * The whole edit as it stands where this hook runs: a read-only map of window id to proposed rect, the edited window and
+   * every companion already decided (each already limited by its own size limits), with `id` at the rect this hook is looking at.
+   */
+  proposal: Readonly<Record<string, Readonly<ProposedRect>>>;
   /** The numeric placement before the command. */
   current: Readonly<ProposedRect>;
   /** The proposal before any policy. */
@@ -880,6 +959,44 @@ export interface PolicyContext {
   companion?: { of: string; depth: number; path: readonly string[] };
   /** Set when a requirement is re-checked on what the command handler stored (after size limits). */
   stored?: true;
+}
+/** How one window of a joint proposal got where it is. */
+export interface SettledWindow {
+  /** What was asked of it: the edited window's request, or the rect a policy's `companions` asked for (a window changed by anything else: its final rect). */
+  readonly requested: Readonly<ProposedRect>;
+  /** What is stored. */
+  readonly final: Readonly<ProposedRect>;
+  /** The policies (and `"size-limits"`) that made `final` differ from `requested`. */
+  readonly changedBy: readonly string[];
+  /** For a companion: the policies whose `companions` asked for it. */
+  readonly askedBy?: readonly string[];
+}
+/**
+ * What `checkAll` is told (and `applies`, for a command that is not move/resize/detach): the joint result of one accepted command.
+ * `state` is the state BEFORE the command (a window the command did not change is read from it); `proposal` holds the
+ * floating windows the command changed (for move/resize/detach also the edited window and its companions), as stored.
+ */
+export interface JointContext {
+  state: Readonly<State>;
+  /** A frozen copy of the command, the same object in every hook of this command (a stable `WeakMap` key). */
+  command: Readonly<Command>;
+  /** The window the command names (`id`), when it exists; `undefined` for a command that names none. */
+  root?: string;
+  id?: string;
+  /** The root's record before the command; for a command that created the window, the window as created. */
+  window?: Readonly<WindowRecord>;
+  /** `"move" | "resize" | "snap" | "detach"` for the geometry commands; `"other"` for any other command. */
+  kind: PolicyContext["kind"] | "other";
+  intent?: PolicyContext["intent"];
+  current?: Readonly<ProposedRect>;
+  requested?: Readonly<ProposedRect>;
+  /** Final windows of this command, by id. */
+  proposal: Readonly<Record<string, Readonly<ProposedRect>>>;
+  /** How each window in `proposal` got there. */
+  settled: Readonly<Record<string, SettledWindow>>;
+  /** The ids of the floating windows whose rect (x, y, width, height) the command changed. */
+  changed: readonly string[];
+  stored: true;
 }
 export type CheckVerdict = boolean | { ok: boolean; reason?: string; detail?: Record<string, unknown> };
 export interface PreferencePolicy {
@@ -899,8 +1016,16 @@ export interface RequirementPolicy {
   constrain?(rect: Readonly<ProposedRect>, ctx: PolicyContext): ProposedRect | null | undefined | void;
   /** Must hold for the final geometry; defaults to "`constrain` leaves it alone". */
   check?(rect: Readonly<ProposedRect>, ctx: PolicyContext): CheckVerdict;
+  /**
+   * Runs once per accepted command that changed the rect of any floating window (`window/move`, `resize`, `detach`, a
+   * cancel or restore, `set-constraints`, `create`, rule-applied changes ...; not a minimize, `move-to-workspace` or other
+   * change that moves no rect), last,
+   * over the joint result as it will be stored. Failing it rejects the whole command: `policy-violation`, `detail.reason`
+   * from the verdict. See `JointContext`.
+   */
+  checkAll?(ctx: JointContext): CheckVerdict;
   companions?(rect: Readonly<ProposedRect>, ctx: PolicyContext): Record<string, ProposedRect> | null | undefined | void;
-  applies?(ctx: PolicyContext): boolean;
+  applies?(ctx: PolicyContext | JointContext): boolean;
 }
 export type GeometryPolicy = PreferencePolicy | RequirementPolicy;
 export interface PolicyDescription {
@@ -1049,7 +1174,7 @@ export type StagedUnavailable =
   | "subscribe" | "observe" | "observeWindow" | "observeSelector" | "subscribeWindow" | "subscribeSelector"
   | "dispose" | "closed" | "own" | "rule" | "snapshot" | "restoreState" | "reset" | "clone" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
   | "transaction" | "batch" | "simulate" | "dispatch" | "render" | "setRenderer" | "measure" | "measureOutput" | "rect" | "present"
-  | "beginEdit" | "inspect" | "explain" | "explainCommand"
+  | "beginEdit" | "inspect" | "explain" | "explainCommand" | "inspectExtensions" | "extensionNamespaces"
   | "log" | "origin" | "drops" | "extensions" | "policies";
 /**
  * The manager a `simulate(fn)`/`transaction(fn)` callback receives: the same command methods, applied to a staged state.
@@ -1194,6 +1319,19 @@ export interface WindowManager<C extends { type: string } = never> {
   resizeSplit(path: string, change?: { delta?: number } | { weights?: number[] }, options?: { workspace?: string; index?: number }): UpdateResult;
   toggleLayout(a?: LayoutSpec, b?: LayoutSpec, workspace?: string): UpdateResult;
   setRules(rules: Rule[]): UpdateResult;
+  /** Replace a window's `data` (`undefined` clears it); plain JSON, like extension data. */
+  setData(id: WindowTarget, data: JSONValue | undefined, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  /** Store plain JSON under a namespace of the extension-data slot (validated against its registration, when there is one). One undo step; also on the staged manager of a transaction. */
+  setExtensionData(namespace: string, value: JSONValue, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  /** Drop a namespace's data. */
+  removeExtensionData(namespace: string, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
+  /** A namespace's value (`undefined` when there is none), or with no argument `{ [namespace]: value }`. A frozen deep copy, never the live state. */
+  extensionData(namespace: string): Readonly<JSONValue> | undefined;
+  extensionData(): Readonly<Record<string, Readonly<JSONValue>>>;
+  /** The registered extension-data namespaces and their versions (`[]` without the `extensionData` option). */
+  readonly extensionNamespaces: ReadonlyArray<{ readonly namespace: string; readonly version: number }>;
+  /** The extension-data slot as facts (namespace, version, size, registered). Needs `createWindowManager({ explain })`. */
+  inspectExtensions(): ExtensionInspection;
   /** Every rule as a view, in list order. */
   readonly rules: readonly RuleView[];
   /** The handle for a rule id (the same object every time). Throws `TypeError` for an empty id or another manager's handle. */

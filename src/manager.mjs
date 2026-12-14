@@ -21,8 +21,16 @@ import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { createGeometryPipeline, PIPELINE_COMMANDS } from "./state/policies.mjs";
+import { createExtensionData, snapshotJSON, frozenCopy, errorFor, validNamespace } from "./state/extension-data.mjs";
 import { createEditSessions } from "./edit-session.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
+
+/** The gesture phases that put windows back (see `createGeometryPipeline`). */
+const GESTURE_PHASES_BACK = ["cancel", "restore"];
+/** How many gestures' starting placements a manager remembers (the oldest is forgotten first). */
+const MAX_GESTURE_STARTS = 64;
+const GESTURE_FIELDS = ["x", "y", "width", "height"];
+const isObjectLike = (value) => value !== null && typeof value === "object";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
 const REF_OWNERS = new WeakMap();
@@ -119,6 +127,10 @@ const coalesce = (commands, command) => {
  *   `window/move`, `window/resize` and `window/detach` passes through; see `createGeometryPipeline`
  * @param {object} [options.explain] the inspect/explain module (`import * as explain from "@johnhenry/window-algebra/explain"`):
  *   installs `wm.inspect`, `wm.explain` and `wm.explainCommand`; the manager does not import it, so a bundle without it stays small
+ * @param {object} [options.extensionData] registrations for the extension-data slot, `{ [namespace]: { version,
+ *   validate(value) → true | { reason, detail? }, migrate?(fromVersion, value) → value } }`: what is set under a registered
+ *   namespace is validated, and data in a state that is given, loaded, restored, replayed or cloned is migrated to `version`
+ *   and validated (a bad or newer payload refuses the whole state); data for other namespaces is kept untouched
  * @param {number} [options.companionDepth] how many hops of policy `companions` are followed (default 1: only the edited
  *   window's own companions; up to 16, a chain a to b to c needs 2)
  * @param {object} [options.drops] extra/override drop interpreters for window/drop, keyed by layout type
@@ -159,6 +171,7 @@ export const createWindowManager = ({
   modifiers,
   extensions: extraHandlers,
   policies,
+  extensionData,
   companionDepth,
   explain,
   drops,
@@ -180,10 +193,20 @@ export const createWindowManager = ({
   // always installed: with no policy it has no opinion (the command is what it would have been, with no `policies`
   // field), and it carries the adapter's edge magnet, a built-in preference.
   const pipeline = createGeometryPipeline(policies === undefined ? [] : policies, { extensions: handlers, companionDepth });
-  const extensions = { ...handlers, ...pipeline.extensions };
+  const withPipeline = { ...handlers, ...pipeline.extensions };
+  // Registered extension data: `extension/set` on a registered namespace is validated and stamped with its version, and a
+  // state that arrives (given, loaded, restored, replayed, cloned) has its registered data migrated and validated.
+  const registry = createExtensionData(extensionData);
+  const extensions = registry.size ? { ...withPipeline, ...registry.handlers((state, command) => update(state, command, withPipeline)) } : withPipeline;
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
-  const settled = settlePolicies(given, policyRunner(extensions));
+  // It is migrated the way `load` would migrate it (a version 3 state gets its empty slot), and a state that `load` would refuse
+  // throws a `WindowAlgebraError` (`reason`, `category`, `detail`).
+  const migratedGiven = migrate(given);
+  if (!migratedGiven.ok) throw errorFor("createWindowManager({ state })", { reason: migratedGiven.reason, category: "invalid", detail: migratedGiven.version === undefined ? undefined : { version: migratedGiven.version } });
+  const prepared = registry.prepare(migratedGiven.state);
+  if (!prepared.ok) throw errorFor("createWindowManager({ state })", prepared);
+  const settled = settlePolicies(prepared.state, policyRunner(extensions));
   const initial = settled.state;
   // The highest rule number this manager has seen anywhere: in the current state, in a state it left behind (undo,
   // `reset`, `load`), or as a rule id chosen by the caller. It never goes down, and commands that can generate rule
@@ -558,7 +581,7 @@ export const createWindowManager = ({
    * Window references (`wm.ref(id)`) in a command's `id` and `target` become plain ids, so the log, history and any
    * serialized command stay portable. A reference owned by another manager marks the command `foreign`.
    */
-  const prepare = (input) => {
+  const prepare = (input, state = getState(), record = false, starts = gestureStarts) => {
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
     // With policies that hang companions off an edit, every geometry command is logged with the depth it ran at, so a replay
     // under another configured `companionDepth` follows the log (a command that already names a depth keeps it).
@@ -587,9 +610,62 @@ export const createWindowManager = ({
     if (command.ruleSeq === undefined && (command.type === "rule/add" || command.type === "rules/set" || (command.type === "config/set" && command.rules !== undefined))) {
       command = { ...command, ruleSeq: ruleHigh };
     }
+    // Data a command carries is read ONCE, here: the command that is validated, logged and replayed holds that one deep-frozen copy
+    // (a getter, a Proxy or a later mutation can answer differently the second time), and the schema version is the
+    // registration's (an unregistered namespace is 0, whatever the caller said).
+    if (command.type === "extension/set" && validNamespace(command.namespace)) {
+      const copy = snapshotJSON(command.value);
+      command = { ...command, ...(copy.ok ? { value: copy.value } : {}), version: registry.version(command.namespace) ?? 0 };
+      if (!copy.ok) refusedCommands.set(command, { reason: "invalid-extension-data", detail: { namespace: command.namespace, ...copy.problem } });
+    } else if (command.type === "window/set-data" && command.data !== undefined) {
+      const copy = snapshotJSON(command.data);
+      command = { ...command, ...(copy.ok ? { data: copy.value } : {}) };
+      if (!copy.ok) refusedCommands.set(command, { reason: "invalid-window-data", detail: { id: typeof command.id === "string" ? command.id : undefined, ...copy.problem } });
+    }
+    // A cancel or restore of a gesture this manager recorded is executed AS "go back to where it began": the recorded placements
+    // (non-numeric values such as "center" included) replace the caller's rects, and `gestureStart` (overwriting anything the caller
+    // sent) names the windows that were substituted, so the pipeline knows those need no check and a replay agrees. Without a record
+    // (state loaded or replaced mid-gesture, an old log, a bare cancel) the caller's rects stay and are judged like any other edit.
+    if (GESTURE_PHASES_BACK.includes(command.intent?.phase) && PIPELINE_COMMANDS.includes(command.type)) {
+      const begun = command.gesture != null ? starts.get(command.gesture) : undefined;
+      const { gestureStart: _caller, ...bare } = command;
+      command = bare;
+      if (begun) {
+        const back = (rect) => Object.fromEntries(GESTURE_FIELDS.filter((field) => rect[field] !== undefined).map((field) => [field, rect[field]]));
+        const next = { ...command };
+        const started = {};
+        if (Object.hasOwn(begun, command.id)) {
+          for (const field of GESTURE_FIELDS) delete next[field];
+          Object.assign(next, back(begun[command.id]));
+          started[command.id] = true;
+        }
+        if (isObjectLike(command.restore)) {
+          const restore = {};
+          for (const [id, rect] of Object.entries(command.restore)) {
+            if (Object.hasOwn(begun, id)) {
+              restore[id] = back(begun[id]);
+              started[id] = true;
+            } else restore[id] = rect;
+          }
+          next.restore = restore;
+        }
+        command = Object.keys(started).length ? { ...next, gestureStart: started } : next;
+      }
+    } else if (command.gesture != null && PIPELINE_COMMANDS.includes(command.type) && record) {
+      if (!starts.has(command.gesture) || command.intent?.phase === "start") {
+        starts.delete(command.gesture);
+        starts.set(command.gesture, Object.fromEntries(Object.entries(state.windows).map(([id, win]) => [id, Object.freeze({ ...win.placement })])));
+        if (starts.size > MAX_GESTURE_STARTS) starts.delete(starts.keys().next().value);
+      }
+    }
     if (foreign) foreignCommands.add(command);
     return { command, foreign };
   };
+
+  /** Commands whose data could not be copied (a refusal known before `update` runs: the one copy that was read is the one that failed). */
+  const refusedCommands = new WeakMap();
+  /** Where every window was when a gesture's first command arrived, by gesture token (newest last, at most `MAX_GESTURE_STARTS`). */
+  const gestureStarts = new Map();
 
   /** Commands that carried another manager's window reference (they are copies, so a WeakSet can mark them). */
   const foreignCommands = new WeakSet();
@@ -598,11 +674,13 @@ export const createWindowManager = ({
   const evaluatePrepared = (command, state, options) => {
     if (foreignCommands.has(command)) return reject(state, command, "foreign-reference", options);
     if (unknownLayout(command)) return reject(state, command, "unknown-layout", options);
+    const refused = refusedCommands.get(command);
+    if (refused) return { ...reject(state, command, refused.reason, options, { detail: refused.detail }), events: [{ type: "command/rejected", command: command.type, id: command.id, reason: refused.reason, category: "invalid", detail: refused.detail }] };
     return update(state, command, extensions, options);
   };
 
-  const evaluate = (input, state, options) => {
-    const { command } = prepare(input);
+  const evaluate = (input, state, options, record = false) => {
+    const { command } = prepare(input, state, record);
     return { command, out: evaluatePrepared(command, state, options) };
   };
 
@@ -658,7 +736,7 @@ export const createWindowManager = ({
   const dispatch = (input, options) => {
     guard("dispatch");
     if (disposed) return reject(getState(), input, "disposed", options);
-    const { command, out } = evaluate(input, getState(), options);
+    const { command, out } = evaluate(input, getState(), options, true);
     noteGeometry(command, out);
     const prior = getState();
     if (out.state !== getState()) {
@@ -692,6 +770,7 @@ export const createWindowManager = ({
       }
     }
     noteRules(getState());
+    if (out.ok && command?.gesture != null && GESTURE_PHASES_BACK.includes(command.intent?.phase)) gestureStarts.delete(command.gesture);
     if (out.ok && out.state !== prior && GEOMETRY_COMMANDS.includes(command?.type)) edits.noteForeign(command, out);
     const wm = api;
     for (const effect of out.effects) {
@@ -739,7 +818,9 @@ export const createWindowManager = ({
     const stagedDispatch = (input, extra) => {
       open();
       if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
-      const out = stage.apply(prepare(input).command);
+      const prepared = prepare(input, stage.state, true, stage.starts).command;
+      const out = stage.apply(prepared);
+      if (out.ok && prepared?.gesture != null && GESTURE_PHASES_BACK.includes(prepared.intent?.phase)) stage.starts.delete(prepared.gesture);
       noteRules(out.state);
       return out;
     };
@@ -794,6 +875,8 @@ export const createWindowManager = ({
     const options = checkOptions(given, commit);
     const base = options.state ?? getState();
     const stage = createStaging(base, (state, command) => evaluatePrepared(command, state), { context: options.context });
+    // A staged run records gesture starts on its own copy; a committed transaction hands it back, a simulation drops it.
+    stage.starts = new Map(gestureStarts);
     let open = true;
     const view = stagedManager(stage, () => open);
     staging = stage;
@@ -811,6 +894,10 @@ export const createWindowManager = ({
       stagedView = null;
     }
     if (!commit) return out;
+    if (out.ok) {
+      gestureStarts.clear();
+      for (const [token, begun] of stage.starts) gestureStarts.set(token, begun);
+    }
     return commitStaged(out, stage, options.name);
   };
 
@@ -969,7 +1056,7 @@ export const createWindowManager = ({
     const pre = [];
     for (const entry of rebuilt) {
       if (!entry.ignored) pre.push(reached);
-      reached = replay(reached, stepCommands(entry), extensions);
+      reached = replay(reached, stepCommands(entry), withPipeline);
     }
     // The state the rebuilt tail reaches is the live one (same value); it is kept as the present, so a cancel gives back the very state the session started from.
     let present = reached;
@@ -994,6 +1081,9 @@ export const createWindowManager = ({
   const supersede = () => {
     edits.closeAll("superseded");
     lastGeometry.clear();
+    // A gesture in flight is no longer known to have begun anywhere: its record is marked lost (not dropped, or the next command
+    // with its token would record the present as the start).
+    for (const token of gestureStarts.keys()) gestureStarts.set(token, null);
   };
 
   const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, settle: settleRun, ended: (token) => runs.delete(token) });
@@ -1066,6 +1156,21 @@ export const createWindowManager = ({
       toggleLayout: (a, b, workspace) => dispatch({ type: "layout/toggle", a, b, workspace }),
       /** Replace `config.rules` wholesale (rules given with an `id` keep it; the others get new ids). */
       setRules: (rules) => dispatch({ type: "rules/set", rules }),
+      /** Replace (or, with `undefined`, clear) a window's `data`. */
+      setData: (id, data, meta) => dispatch({ type: "window/set-data", id, data, ...metaOf(meta) }),
+      /** Store plain JSON under a namespace of the extension-data slot (validated against its registration, if any). */
+      setExtensionData: (namespace, value, meta) => dispatch({ type: "extension/set", namespace, value, ...metaOf(meta) }),
+      /** Drop a namespace's data. */
+      removeExtensionData: (namespace, meta) => dispatch({ type: "extension/remove", namespace, ...metaOf(meta) }),
+      /**
+       * A namespace's value (`undefined` when there is none), or with no argument `{ [namespace]: value }` for the whole slot.
+       * Always a deep-frozen copy, never the live state: change data with `setExtensionData`.
+       */
+      extensionData: (namespace) => {
+        const slot = hooks.getState().extensions ?? {};
+        if (namespace !== undefined) return Object.hasOwn(slot, namespace) ? frozenCopy(slot[namespace].value) : undefined;
+        return Object.freeze(Object.fromEntries(Object.entries(slot).map(([name, envelope]) => [name, frozenCopy(envelope.value)])));
+      },
       /** Add one rule: `addRule(rule, { index? })`. On success the result also has `id` and the rule's `handle`. */
       addRule: (rule, options = {}) => {
         const out = dispatch({ type: "rule/add", rule, ...(options?.index === undefined ? {} : { index: options.index }) });
@@ -1094,6 +1199,10 @@ export const createWindowManager = ({
     batch: (commands, options) => (guard("batch"), applyBatch(commands, options)),
     /** The drop-interpreter registry in effect (DROPS plus the `drops` option). */
     drops: dropRegistry,
+    /** The registered extension-data namespaces and their versions, as data (`[]` without the `extensionData` option). */
+    get extensionNamespaces() {
+      return registry.namespaces;
+    },
     /** The geometry policies in effect, as data (name, kind, weight, order, hooks); empty without the `policies` option. */
     get policies() {
       return pipeline.describe();
@@ -1214,6 +1323,10 @@ export const createWindowManager = ({
       if (t.foreign) return foreignRejection();
       return module.explainWindow(getState(), t.id, { ...explainContext(t.id, options), ...(options.topic === undefined ? {} : { topic: options.topic }) });
     },
+    /** The extension-data slot as facts (namespace, version, size, whether a registration covers it). Needs `createWindowManager({ explain })`. */
+    inspectExtensions() {
+      return explainer("inspectExtensions").inspectExtensions(getState(), { registered: registry.namespaces });
+    },
     /** A dry run of a command and why it is (not) available, before dispatching it: `{ ok, dryRun, available, reason?, because, context }`. */
     explainCommand(input) {
       const module = explainer("explainCommand");
@@ -1300,7 +1413,7 @@ export const createWindowManager = ({
      */
     clone(overrides = {}) {
       guard("clone");
-      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, companionDepth, explain, drops, history: historyOption, catalog, state: getState(), ...overrides });
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, extensionData, companionDepth, explain, drops, history: historyOption, catalog, state: getState(), ...overrides });
     },
 
     /** Serialize the logical state (the WM topology is just data). */
@@ -1334,7 +1447,7 @@ export const createWindowManager = ({
       const parsed = parseIncoming(state);
       if (!parsed.ok) {
         notify([parsed.event], null);
-        return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason) };
+        return { ok: false, outcome: "rejected", state: getState(), events: [parsed.event], effects: [], reason: parsed.event.reason, category: failureCategory(parsed.event.reason, parsed.event.category), ...(parsed.event.detail === undefined ? {} : { detail: parsed.event.detail }) };
       }
       const { state: installed, events } = install(parsed.state, "state/loaded");
       return { ok: true, outcome: "applied", state: installed, events, effects: [], edits: [] };
@@ -1388,7 +1501,10 @@ export const createWindowManager = ({
       return { ok: false, event: { type: "state/load-rejected", reason: "invalid-json" } };
     }
     const migrated = migrate(parsed);
-    return migrated.ok ? { ok: true, state: migrated.state } : { ok: false, event: { type: "state/load-rejected", reason: migrated.reason, version: migrated.version } };
+    if (!migrated.ok) return { ok: false, event: { type: "state/load-rejected", reason: migrated.reason, version: migrated.version } };
+    // Registered extension data is migrated and validated as part of the load: a bad or newer payload refuses all of it.
+    const prepared = registry.prepare(migrated.state);
+    return prepared.ok ? { ok: true, state: prepared.state } : { ok: false, event: { type: "state/load-rejected", reason: prepared.reason, category: prepared.category, detail: prepared.detail } };
   };
 
   /** Make `next` the present as a new baseline (a history step when history is on), render, notify. */

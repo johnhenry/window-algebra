@@ -67,6 +67,7 @@ const collection = (before, after, changes, name) => {
  * - `focus`, `activeWorkspace`, `focusedOutput`: `{ before, after }` or `null` when unchanged
  *   (`focus` compares the focused window id).
  * - `config`: names of the top-level config keys that differ.
+ * - `extensions`: `{ added, removed, changed }` namespaces of the extension-data slot (`changed`: present in both, value differs).
  * - `empty`: nothing differs.
  */
 export const diffStates = (before, after) => {
@@ -74,6 +75,8 @@ export const diffStates = (before, after) => {
   const b = snapshot(after);
   const changes = [];
   walk(a, b, [], changes);
+  const slotA = isObject(a.extensions) ? a.extensions : {};
+  const slotB = isObject(b.extensions) ? b.extensions : {};
   const moved = (x, y) => (x === y ? null : { before: x, after: y });
   const configKeys = new Set();
   for (const change of changes) if (change.path[0] === "config" && change.path.length > 1) configKeys.add(change.path[1]);
@@ -87,5 +90,10 @@ export const diffStates = (before, after) => {
     activeWorkspace: moved(a.activeWorkspace, b.activeWorkspace),
     focusedOutput: moved(a.focusedOutput, b.focusedOutput),
     config: [...configKeys],
+    extensions: {
+      added: Object.keys(slotB).filter((ns) => !Object.hasOwn(slotA, ns)),
+      removed: Object.keys(slotA).filter((ns) => !Object.hasOwn(slotB, ns)),
+      changed: Object.keys(slotB).filter((ns) => Object.hasOwn(slotA, ns) && !same(slotA[ns], slotB[ns])),
+    },
   };
 };

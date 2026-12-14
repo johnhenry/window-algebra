@@ -1,7 +1,7 @@
 /**
  * Every built-in command, as a discriminated union keyed by `type`, with the
  * exact payload each one takes. `Command` is what `update` and `wm.dispatch`
- * accept; `COMMANDS` (a runtime array) lists the same 66 types, and a test
+ * accept; `COMMANDS` (a runtime array) lists the same 69 types, and a test
  * keeps the two in step.
  */
 import type {
@@ -16,6 +16,7 @@ import type {
   Rect,
   Role,
   Rule,
+  JSONValue,
 } from "./state.mjs";
 
 /** Fields any command may carry: the manager reads them, `update` ignores them. */
@@ -139,8 +140,18 @@ export interface WindowMove extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
-  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  /**
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). For a
+   * window the manager recorded at the gesture's start the recorded placement replaces what is given here (and the command's
+   * own rects); for any other window the rect is judged by the requirements like any other edit.
+   */
   restore?: Record<string, Partial<Placement>>;
+  /**
+   * On a `cancel` or `restore` phase: the windows whose rects the manager substituted from the gesture's recorded start (those
+   * need no check). The manager always overwrites it, so it is in the log and a replay agrees; a bare `update` (no manager)
+   * trusts the field. Not for callers to set.
+   */
+  gestureStart?: Record<string, boolean>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   /** Pixels or `"center"`. Under `rtl` `x` is measured from the right edge. */
@@ -154,8 +165,18 @@ export interface WindowResize extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
-  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  /**
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). For a
+   * window the manager recorded at the gesture's start the recorded placement replaces what is given here (and the command's
+   * own rects); for any other window the rect is judged by the requirements like any other edit.
+   */
   restore?: Record<string, Partial<Placement>>;
+  /**
+   * On a `cancel` or `restore` phase: the windows whose rects the manager substituted from the gesture's recorded start (those
+   * need no check). The manager always overwrites it, so it is in the log and a replay agrees; a bare `update` (no manager)
+   * trusts the field. Not for callers to set.
+   */
+  gestureStart?: Record<string, boolean>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   width?: number;
@@ -228,6 +249,12 @@ export interface WindowPopIn extends CommandMeta {
 
 // ------------------------------------------------------------------ properties
 
+/** Replace a window's `data`; `undefined` clears it. Unlike the payload `window/create` takes, it must be plain JSON (`invalid-window-data` otherwise). */
+export interface WindowSetData extends CommandMeta {
+  type: "window/set-data";
+  id: string;
+  data?: JSONValue;
+}
 export interface WindowSetTitle extends CommandMeta {
   type: "window/set-title";
   id: string;
@@ -430,6 +457,23 @@ export interface LayoutToggle extends CommandMeta {
 
 // ------------------------------------------------------------------ configuration
 
+/** Store plain JSON under a namespace of the extension-data slot (`state.extensions[namespace] = { version, value }`). Never touches rules or config. */
+export interface ExtensionSet extends CommandMeta {
+  type: "extension/set";
+  namespace: string;
+  value: JSONValue;
+  /**
+   * The schema version of `value` (default 0). The manager stamps it: the registration's for a registered namespace, 0 for
+   * any other, whatever was given; it is in the logged command so a replay without the registry agrees. A bare `update` takes it as given.
+   */
+  version?: number;
+}
+/** Drop a namespace's envelope; `unchanged` when there is none. */
+export interface ExtensionRemove extends CommandMeta {
+  type: "extension/remove";
+  namespace: string;
+}
+
 /** `config/set` takes the patch as the command's own fields. */
 export interface ConfigSet extends CommandMeta, ConfigPatch {
   type: "config/set";
@@ -508,6 +552,7 @@ export type Command =
   | WindowToggleFullscreen
   | WindowPopOut
   | WindowPopIn
+  | WindowSetData
   | WindowSetTitle
   | WindowSetDraggable
   | WindowReleaseOverride
@@ -540,6 +585,8 @@ export type Command =
   | LayoutRotateSplit
   | LayoutResizeSplit
   | LayoutToggle
+  | ExtensionSet
+  | ExtensionRemove
   | ConfigSet
   | RulesSet
   | RuleAdd

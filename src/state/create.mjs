@@ -2,6 +2,7 @@
  * The logical (intent) state of the windowing world. Plain, serializable data.
  */
 import { validRules, assignRuleIds } from "./rules.mjs";
+import { createExtensionData, slotProblem, validNamespace, errorFor, WindowAlgebraError } from "./extension-data.mjs";
 
 /** Stacking layers, bottom to top. Ordering within a layer lives in `state.stack`. */
 export const LAYERS = Object.freeze(["background", "normal", "top", "modal", "popover", "notification", "system"]);
@@ -15,7 +16,7 @@ export const STATUSES = Object.freeze(["normal", "minimized", "maximized", "full
  * The current state shape's version. Bump this and add a step to `MIGRATIONS`
  * (see `state/migrate.mjs`) whenever a change to the state shape needs one.
  */
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 
 /** The id of the output every state starts with (sway-style: single output until more are created). */
 export const DEFAULT_OUTPUT = "primary";
@@ -134,8 +135,11 @@ export const createOutput = ({ id, workspaces = [], activeWorkspace }) => ({
  * @param {Array<string|object>} [options.workspaces] workspace ids or `{ id, layout }` objects
  * @param {object} [options.layout] default layout spec for workspaces given by id
  * @param {object} [options.config] overrides for DEFAULT_CONFIG
+ * @param {object} [options.extensions] initial extension data, `{ [namespace]: JSONValue }` (see `state/extension-data.mjs`)
+ * @param {object} [options.extensionData] registrations (`{ [namespace]: { version, validate, migrate? } }`) the data is
+ *   validated against and stamped with; a malformed value throws `TypeError`
  */
-export const createState = ({ workspaces = ["main"], layout, config = {} } = {}) => {
+export const createState = ({ workspaces = ["main"], layout, config = {}, extensions, extensionData } = {}) => {
   const list = workspaces.map((ws) =>
     typeof ws === "string"
       ? createWorkspace({ id: ws, layout, output: DEFAULT_OUTPUT })
@@ -145,6 +149,7 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
   const output = createOutput({ id: DEFAULT_OUTPUT, workspaces: list.map((ws) => ws.id) });
   // Rules given here get their ids the same way `rules/set` gives them.
   const ruled = config.rules === undefined ? undefined : numberRules(config.rules);
+  const slot = seedExtensions(extensions, extensionData);
   return {
     version: STATE_VERSION,
     config: {
@@ -179,7 +184,30 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
     lastScratchpad: null,
     /** Ids of windows currently marked urgent, oldest first. */
     urgent: [],
+    /** Extension data, `{ [namespace]: { version, value } }`: plain data a package keeps in the state (see `state/extension-data.mjs`). */
+    extensions: slot,
   };
+};
+
+/**
+ * The slot for `createState({ extensions, extensionData })`: each value checked and copied once (the copy that was checked is the copy
+ * kept), wrapped in its `{ version, value }` envelope (the registration's version, else 0), and the slot as a whole held to its
+ * limits. A refusal throws `WindowAlgebraError` (a `TypeError` with `reason`, `category`, `detail`).
+ */
+const seedExtensions = (given, registrations) => {
+  if (given === undefined) return {};
+  if (given === null || typeof given !== "object" || Array.isArray(given)) throw new TypeError("createState(): extensions must be an object keyed by namespace.");
+  const registry = createExtensionData(registrations);
+  const slot = {};
+  for (const [namespace, value] of Object.entries(given)) {
+    if (!validNamespace(namespace)) throw new WindowAlgebraError(`createState(): "${namespace}" is not a valid extension namespace.`, { reason: "invalid-namespace", detail: { namespace } });
+    const checked = registry.check(namespace, value);
+    if (!checked.ok) throw errorFor(`createState(): extensions["${namespace}"]`, checked);
+    slot[namespace] = { version: checked.version, value: checked.value };
+  }
+  const problem = slotProblem(slot);
+  if (problem) throw errorFor("createState(): extensions", problem);
+  return slot;
 };
 
 /** Ids and canonical form for a rule list given to `createState` (the same as `rules/set`; a malformed list throws). */

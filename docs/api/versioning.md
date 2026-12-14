@@ -16,7 +16,7 @@ Every state carries a `version`, and a state saved by one build can be loaded by
 
 | Export | Description |
 | --- | --- |
-| `STATE_VERSION` | The current shape version: `3`. `createState()` stamps it. |
+| `STATE_VERSION` | The current shape version: `4`. `createState()` stamps it. |
 | `migrate(state)` | Upgrades `state` to `STATE_VERSION`. **Never throws.** |
 | `MIGRATIONS` | The registry of step functions, keyed by the version they upgrade **from**: `MIGRATIONS[n](state) → state at n + 1`. |
 
@@ -37,11 +37,15 @@ A state with **no** `version` field predates versioning and is treated as versio
 | --- | --- |
 | `0 → 1` | Rebuilds `config` as `{ ...DEFAULT_CONFIG, ...state.config }` with `drag` merged over the defaults (`config.drag` was added after sessions had been saved without it). Drops redundant explicit `draggable: true` from windows (only the `false` exception is ever stored). Backfills `urgent: []`. |
 | `1 → 2` | Multiple outputs. Stamps `output: "primary"` (`DEFAULT_OUTPUT`) on every workspace that lacks one, and adds `outputs` (one default output owning every workspace in `workspaceOrder`, with the existing `activeWorkspace`), `outputOrder: ["primary"]` and `focusedOutput: "primary"`. Existing fields are kept. |
+| `2 → 3` | Rule ids (see the version history below). Numbers each rule that has no id `rule-<position>` and continues `ruleSeq` after the last generated one. |
+| `3 → 4` | The extension-data slot (0.3.0). Adds `extensions: {}` (namespace to `{ version, value }`); a version 3 state never had a slot, so any `extensions` it carries is dropped. Nothing else changes. |
+
+A state saved by 0.3.0 has `version: 4`, so a 0.2.x build refuses it (`future-version`) instead of silently dropping the slot. See [Migrating to 0.3.0](../migration/0.3.0.md).
 
 ## Who migrates
 
-- `wm.load(stateOrJSON)` migrates before installing. On failure it emits `state/load-rejected { reason, version? }`, keeps the current state and returns `null`. See [The manager](./manager.md#serialize-and-load).
-- `replay(state, commands)` migrates its starting state, so `replay(wm.origin, wm.log)` holds even when `origin` predates versioning. A state that cannot be migrated is replayed as given.
+- `wm.load(stateOrJSON)` migrates before installing (and, for namespaces registered with `extensionData`, migrates and validates their data). On failure it emits `state/load-rejected { reason, version?, detail? }`, keeps the current state and returns `null`. See [The manager](./manager.md#serialize-and-load).
+- `replay(state, commands, extensions?, { extensionData? })` migrates its starting state (and prepares registered extension data when `extensionData` is given), so `replay(wm.origin, wm.log)` holds even when `origin` predates versioning. A state that cannot be migrated is replayed as given.
 - `update` does **not** migrate. Feeding it an old state directly may fail inside a handler; migrate first.
 
 ## Adding a migration
@@ -62,6 +66,7 @@ Add a migration whenever older saved states would otherwise **break**. A new con
 | --- | --- | --- |
 | 0 → 1 | `config.drag`, the "store only `draggable: false`" convention, `urgent` | Backfills the drag defaults and `urgent`, normalizes `draggable`. |
 | 1 → 2 | Multiple outputs | Backfills `outputs`, `outputOrder`, `focusedOutput` and each workspace's `output`. |
+| 3 → 4 | The extension-data slot (`state.extensions`, one `{ version, value }` envelope per namespace) | Adds it, empty. Data a package registers with `extensionData` has its own schema versions and `migrate`, applied on load; see [Extension data](./extensions.md#registration). |
 | 2 → 3 | Window rules got stable ids (`rule/*` commands, rule handles) and the state a `ruleSeq` counter | Gives every rule without an `id` `rule-<position>` (ids already there are kept), and continues `ruleSeq` after the last generated one so a later `rule/add` cannot collide. Windows need nothing: `policy` only appears once a continuous rule governs one, and `enabled`, `priority` and `lifetime` are optional with defaults. |
 
 ## Known gap: `config.snap`, `config.urgency` and `config.direction` on older states

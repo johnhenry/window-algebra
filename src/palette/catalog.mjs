@@ -68,6 +68,7 @@ export const COMMAND_CATALOG = Object.freeze({
   "window/toggle-fullscreen": entry("Toggle fullscreen", "State", [win()], { requires: ["window"] }),
   "window/pop-out": entry("Pop window out", "State", [win(undefined, { where: "shown" })], { requires: ["window"], keywords: "detach separate browser window" }),
   "window/pop-in": entry("Pop window back in", "State", [win(undefined, { where: "poppedOut" })], { requires: ["poppedOut"] }),
+  "window/set-data": entry("Set window data", "Windows", [win(), json("data", "Data as JSON")], { requires: ["window"], keywords: "payload metadata" }),
   "window/set-title": entry("Rename window", "Windows", [win(), text("title", "New title")], { requires: ["window"], keywords: "title" }),
   "window/release-override": entry("Give a field back to the rules", "Windows", [win(), text("field", "Field (draggable or constraints)", { default: "draggable" })], { requires: ["window"], keywords: "policy rule override" }),
   "window/set-draggable": entry("Pin or unpin window", "Windows", [win(), bool("draggable", "Draggable", { default: false })], { requires: ["window"], keywords: "lock" }),
@@ -105,6 +106,9 @@ export const COMMAND_CATALOG = Object.freeze({
   "layout/rotate-split": entry("Rotate split", "Layout", [], { requires: ["window"], keywords: "flip" }),
   "layout/resize-split": entry("Resize split", "Layout", [text("path", "Split path (empty for the root)", { default: "" }), num("delta", "Change (e.g. 0.05)")], { requires: ["window"] }),
   "layout/toggle": entry("Toggle between two layouts", "Layout", [layout("a", "First layout"), layout("b", "Second layout")], { keywords: "swap" }),
+  // ---- extension data
+  "extension/set": entry("Set extension data", "Configuration", [text("namespace", "Namespace"), json("value", "Value as JSON")], { keywords: "plugin adapter data" }),
+  "extension/remove": entry("Remove extension data", "Configuration", [text("namespace", "Namespace")], { keywords: "plugin adapter data delete" }),
   // ---- configuration
   "config/set": entry("Change configuration", "Configuration", [json("patch", "Config patch as JSON, e.g. {\"gap\": 8}", { spread: true })], { keywords: "settings gap inset" }),
   "rules/set": entry("Set window rules", "Configuration", [json("rules", "Rules as JSON array")], { keywords: "match" }),

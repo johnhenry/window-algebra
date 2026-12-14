@@ -14,6 +14,8 @@
  * - a **requirement** (`kind: "requirement"`, `constrain(rect, ctx)` and/or `check(rect, ctx)`) must hold for the
  *   final geometry (stage bounds, a visibility rule). Requirements run after every preference, are repaired by
  *   `constrain` until they agree, and every `check` is run on the final proposal, so a later policy cannot undo one.
+ *   A requirement may also have `checkAll(ctx)`, run once per command after every window (root and companions, after size limits) is final,
+ *   over the whole joint proposal (`ctx.proposal`); every hook gets `ctx.proposal` (the edit as it stands) and `ctx.root` (the edited window).
  *   They cannot be bypassed. Requirements that cannot hold together reject the command.
  * - any policy may add `companions(rect, ctx)`: edits to other windows, applied atomically with the primary one. With
  *   `companionDepth` above 1 the companions' own `companions` are followed too (bounded, cycle-checked, still atomic).
@@ -24,9 +26,11 @@
  *
  * Pure: policies must be functions of their arguments (the proposed rect, the intent, the state).
  */
-import { update } from "./update.mjs";
+import { update, JOINT } from "./update.mjs";
 import { edit } from "./outcome.mjs";
 import { inTiledBase } from "./queries.mjs";
+import { positionedBy } from "../geometry/space.mjs";
+import { constrainSize } from "../geometry/rect.mjs";
 import { validIntent, implicitIntent } from "./gesture.mjs";
 import { magnetize, magnetizeResize } from "../interaction/snap.mjs";
 
@@ -71,15 +75,15 @@ export const normalizePolicies = (list) => {
       names.add(name);
       const kind = policy.kind ?? "preference";
       if (!POLICY_KINDS.includes(kind)) throw new TypeError(`Geometry policy "${name}": kind must be "preference" or "requirement".`);
-      for (const key of ["prefer", "constrain", "check", "companions", "applies"]) {
+      for (const key of ["prefer", "constrain", "check", "checkAll", "companions", "applies"]) {
         if (policy[key] !== undefined && typeof policy[key] !== "function") throw new TypeError(`Geometry policy "${name}": ${key} must be a function.`);
       }
       if (kind === "preference") {
         if (!policy.prefer) throw new TypeError(`Geometry policy "${name}": a preference needs prefer(rect, ctx).`);
-        if (policy.constrain || policy.check) throw new TypeError(`Geometry policy "${name}": constrain and check belong to a requirement.`);
+        if (policy.constrain || policy.check || policy.checkAll) throw new TypeError(`Geometry policy "${name}": constrain, check and checkAll belong to a requirement.`);
         if (policy.weight !== undefined && !(finite(policy.weight) && policy.weight > 0)) throw new TypeError(`Geometry policy "${name}": weight must be a positive number.`);
       } else {
-        if (!policy.constrain && !policy.check) throw new TypeError(`Geometry policy "${name}": a requirement needs constrain(rect, ctx) or check(rect, ctx).`);
+        if (!policy.constrain && !policy.check && !policy.checkAll) throw new TypeError(`Geometry policy "${name}": a requirement needs constrain(rect, ctx), check(rect, ctx) or checkAll(ctx).`);
         if (policy.prefer || policy.weight !== undefined) throw new TypeError(`Geometry policy "${name}": prefer and weight belong to a preference.`);
       }
       return Object.freeze({
@@ -90,6 +94,7 @@ export const normalizePolicies = (list) => {
         ...(policy.prefer ? { prefer: policy.prefer } : {}),
         ...(policy.constrain ? { constrain: policy.constrain } : {}),
         ...(policy.check ? { check: policy.check } : {}),
+        ...(policy.checkAll ? { checkAll: policy.checkAll } : {}),
         ...(policy.companions ? { companions: policy.companions } : {}),
         ...(policy.applies ? { applies: policy.applies } : {}),
       });
@@ -104,7 +109,7 @@ export const describePolicies = (policies) =>
     kind: p.kind,
     order: p.order,
     ...(p.weight === undefined ? {} : { weight: p.weight }),
-    hooks: ["prefer", "constrain", "check", "companions", "applies"].filter((hook) => p[hook]),
+    hooks: ["prefer", "constrain", "check", "checkAll", "companions", "applies"].filter((hook) => p[hook]),
   }));
 
 const pick = (source, fields) => {
@@ -184,6 +189,8 @@ const readonly = (value) => {
 const verify = (current, ctx, requirements, editable) => {
   const repairs = requirements.filter((policy) => policy.constrain);
   for (const policy of requirements) {
+    // A requirement with only `checkAll` has nothing to say about one window: it judges the joint proposal (`verifyAll`).
+    if (!policy.check && !policy.constrain) continue;
     let verdict;
     if (policy.check) {
       verdict = call(policy, "check", frozen(current), ctx);
@@ -192,16 +199,34 @@ const verify = (current, ctx, requirements, editable) => {
       const repaired = readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable, "constrain");
       verdict = FIELDS.every((field) => repaired[field] === undefined || Object.is(repaired[field], current[field]));
     }
-    const read = guard(policy, "check", () => {
-      const ok = verdict === true || verdict?.ok === true;
-      const reason = typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : undefined;
-      const given = isObject(verdict?.detail) ? { ...verdict.detail } : {};
-      return { ok, reason, given };
-    });
+    const read = readVerdict(policy, verdict);
     if (read.ok) continue;
-    const detail = { policy: policy.name, ...read.given };
+    const detail = { ...read.given, policy: policy.name };
     if (policy.constrain) throw new PolicyFault("incompatible-requirements", "conflict", { ...detail, policies: [policy.name, ...repairs.map((p) => p.name).filter((n) => n !== policy.name)] });
     // A check names its own reason in `detail.reason`; the rejection's reason stays the stable `policy-violation`.
+    throw new PolicyFault("policy-violation", "conflict", read.reason === undefined ? detail : { ...detail, reason: read.reason });
+  }
+};
+
+/** A check's answer (`true`, or `{ ok, reason?, detail? }`) as `{ ok, reason, given }`; reading it is guarded like any call into a policy. */
+const readVerdict = (policy, verdict) =>
+  guard(policy, "check", () => {
+    const ok = verdict === true || verdict?.ok === true;
+    const reason = typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : undefined;
+    const given = isObject(verdict?.detail) ? { ...verdict.detail } : {};
+    return { ok, reason, given };
+  });
+
+/**
+ * Every requirement's `checkAll`, once, on the final joint proposal (`ctx.proposal` holds every window of the edit as it
+ * will be stored). The first that fails rejects the command: `policy-violation`, `detail.reason` from the policy.
+ */
+const verifyAll = (ctx, requirements) => {
+  for (const policy of requirements) {
+    if (!policy.checkAll) continue;
+    const read = readVerdict(policy, call(policy, "checkAll", ctx));
+    if (read.ok) continue;
+    const detail = { ...read.given, policy: policy.name };
     throw new PolicyFault("policy-violation", "conflict", read.reason === undefined ? detail : { ...detail, reason: read.reason });
   }
 };
@@ -211,7 +236,7 @@ const verify = (current, ctx, requirements, editable) => {
  * Returns the final rect and which requirement last changed each field. Throws a `PolicyFault` for requirements
  * that cannot hold together (`incompatible-requirements`) or a failed check (`policy-violation`).
  */
-const settle = (rect, ctx, requirements, editable) => {
+const settle = (rect, ctx, requirements, editable, board) => {
   const repairs = requirements.filter((policy) => policy.constrain);
   const changedBy = {};
   let current = rect;
@@ -219,7 +244,7 @@ const settle = (rect, ctx, requirements, editable) => {
   for (let pass = 0; pass <= repairs.length; pass += 1) {
     moved = [];
     for (const policy of repairs) {
-      const next = { ...current, ...readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable, "constrain") };
+      const next = { ...current, ...readAnswer(policy, call(policy, "constrain", frozen(current), at(ctx, board, current)), editable, "constrain") };
       let changed = false;
       for (const field of FIELDS) {
         if (!Object.is(next[field], current[field])) {
@@ -233,8 +258,19 @@ const settle = (rect, ctx, requirements, editable) => {
     if (moved.length === 0) break;
   }
   if (moved.length > 0) throw new PolicyFault("incompatible-requirements", "conflict", { policies: moved, reason: "the requirements keep changing each other's result" });
-  verify(current, ctx, requirements, editable);
+  verify(current, at(ctx, board, current), requirements, editable);
   return { rect: current, changedBy };
+};
+
+/**
+ * `ctx` as a hook sees it while `rect` is what the window `ctx.id` is being settled at: `proposal` is the whole edit as it
+ * stands (every window already decided, in `board`, and this one at `rect`), a read-only `{ [id]: rect }`.
+ */
+const at = (ctx, board, rect) => {
+  const proposal = {};
+  for (const [id, entry] of board) proposal[id] = frozen(entry);
+  proposal[ctx.id] = frozen(rect);
+  return Object.freeze({ ...ctx, proposal: Object.freeze(proposal) });
 };
 
 const bypassOf = (command) => {
@@ -305,6 +341,43 @@ const magnetPrefer = (rect, ctx) => {
   return Object.keys(answer).length ? answer : null;
 };
 
+/**
+ * Apply a window's own size limits (`constraints`: min/max, aspect ratio, increments; rule-applied or overridden ones are in the
+ * record too) to `rect`, the way `window/resize` will when it stores it, so what is derived from this rect already reflects them.
+ * A move keeps its size and is never limited. The requirements are consulted on the limited rect once (they win where they move
+ * the size again, and the stored-geometry check after the command settles any disagreement). `{ rect, limited, changedBy }`.
+ */
+const limit = (win, rect, kind, ctx, requirements, editable, board) => {
+  if (kind === "move" || !win.constraints || !finite(rect.width) || !finite(rect.height)) return { rect, limited: false, changedBy: {} };
+  const clamp = (value) => ({ ...value, ...constrainSize({ width: value.width, height: value.height }, win.constraints) });
+  const first = clamp(rect);
+  if (Object.is(first.width, rect.width) && Object.is(first.height, rect.height)) return { rect, limited: false, changedBy: {} };
+  const settled = settle(first, ctx, requirements, editable, board).rect;
+  const final = finite(settled.width) && finite(settled.height) ? clamp(settled) : settled;
+  // The second clamp may take back what a requirement just repaired: the requirements must still hold for what is left
+  // (a `constrain` that would repair it again is `incompatible-requirements`, a `check` that fails is `policy-violation`).
+  if (!Object.is(final.width, settled.width) || !Object.is(final.height, settled.height)) verify(final, at(ctx, board, final), requirements, editable);
+  const changedBy = {};
+  for (const field of ["width", "height"]) if (!Object.is(final[field], rect[field])) changedBy[field] = "size-limits";
+  return { rect: final, limited: true, changedBy };
+};
+
+const placeKeyOf = (win) => FIELDS.map((field) => String(win.placement?.[field])).join("|");
+
+/**
+ * The ids of windows positioned by their `placement` whose rect (x, y, width, height) differs from before, or that are new.
+ * A status, workspace, output or mode change that leaves every rect alone is not a change of geometry.
+ */
+const changedFloating = (before, after) => {
+  const out = [];
+  for (const [id, win] of Object.entries(after.windows)) {
+    if (positionedBy(after, win) !== "placement") continue;
+    const prior = Object.hasOwn(before.windows, id) ? before.windows[id] : undefined;
+    if (!prior || FIELDS.some((field) => !Object.is(prior.placement?.[field], win.placement?.[field]))) out.push(id);
+  }
+  return out;
+};
+
 /** Build the extension handlers that run the pipeline. */
 export const createGeometryPipeline = (given, { extensions: inner, companionDepth = 1 } = {}) => {
   if (!Number.isInteger(companionDepth) || companionDepth < 1 || companionDepth > MAX_COMPANION_DEPTH) {
@@ -340,7 +413,7 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
     for (const field of FIELDS) if (command[field] !== undefined && command[field] !== null && !(validValue(field, command[field]) || (command[field] === "center" && !isExtentField(field)))) return skipped("invalid-geometry");
     const given = command.intent ?? implicitIntent(command);
     // A cancel (or any restore) puts windows back exactly where they were: no policy is consulted.
-    if (given.phase === "cancel" || given.phase === "restore") return restoring(state, command, skipped);
+    if (given.phase === "cancel" || given.phase === "restore") return restoring(state, command, skipped, given);
     // Tiled windows are positioned by their layout.
     if (command.type !== "window/detach" && inTiledBase(state, win)) return skipped("tiled");
 
@@ -356,7 +429,10 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
     for (const field of FIELDS) if (command[field] !== undefined && command[field] !== null && !finite(command[field])) delete start[field];
     const open = editable.filter((field) => finite(start[field]));
     const view = readonly(state);
-    const ctx = Object.freeze({ state: view, id: win.id, window: readonly(win), kind, intent, command: frozenCommand, current: frozen(current), requested: frozen(start) });
+    // `proposal` (every window of this edit as it stands) is put on a copy of this per hook call (see `at`); `root` names the edited window.
+    const baseCtx = Object.freeze({ state: view, id: win.id, root: win.id, window: readonly(win), kind, intent, command: frozenCommand, current: frozen(current), requested: frozen(start) });
+    const board = new Map([[win.id, frozen(start)]]);
+    const ctx = at(baseCtx, board, start);
 
     const { all, names } = bypassOf(command);
     const suppressed = [];
@@ -400,14 +476,19 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       }
       const proposal = { ...start, ...Object.fromEntries(Object.entries(decided).map(([field, item]) => [field, item.value])) };
 
-      let settled = settle(proposal, ctx, reqs, open);
+      let settled = settle(proposal, baseCtx, reqs, open, board);
       const anchored = reanchor(proposal, settled.rect, current, kind, intent);
       if (anchored) {
         // The requirements hold for the re-anchored position too (and win over it where they move it again).
-        const again = settle({ ...settled.rect, ...anchored }, ctx, reqs, open);
+        const again = settle({ ...settled.rect, ...anchored }, baseCtx, reqs, open, board);
         settled = { rect: again.rect, changedBy: { ...settled.changedBy, ...again.changedBy } };
       }
-      const final = settled.rect;
+      // The window's own size limits (`constraints`, rule-applied ones included) are part of what it will be: apply them now, so
+      // everything derived from this rect (companions, `ctx.proposal`) already reflects them. A move keeps its size.
+      const limited = limit(win, settled.rect, kind, baseCtx, reqs, open, board);
+      const final = limited.rect;
+      if (limited.limited) settled = { rect: final, changedBy: { ...settled.changedBy, ...limited.changedBy } };
+      board.set(win.id, frozen(final));
 
       // A preference whose accepted value did not survive the requirements is suppressed, naming the requirement.
       for (const entry of accepted) {
@@ -433,13 +514,13 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       const extra = [];
       /** Every window that is part of this edit so far: what it settles at, what was asked of it, and how we got there. */
       const settledIds = new Map([[win.id, { rect: final, asked: start, path: [win.id], by: [] }]]);
-      let level = [{ id: win.id, rect: final, ctx, path: [win.id] }];
+      let level = [{ id: win.id, rect: final, ctx: baseCtx, path: [win.id] }];
       for (let depth = 1; depth <= depthOf(command) && level.length > 0; depth += 1) {
         const requests = new Map();
         for (const source of level) {
           for (const policy of active) {
             if (!policy.companions) continue;
-            const answer = call(policy, "companions", frozen(source.rect), source.ctx);
+            const answer = call(policy, "companions", frozen(source.rect), at(source.ctx, board, source.rect));
             if (answer === undefined || answer === null) continue;
             if (!isObject(answer)) throw new PolicyFault("invalid-policy-result", "failed", { policy: policy.name, expected: "an object keyed by window id" });
             for (const [id, patch] of guard(policy, "companions", () => Object.entries(answer))) {
@@ -477,10 +558,17 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
           // The companion's own edit kind: a resize when its size changes, else a move.
           const ckind = FIELDS.some((field) => isExtentField(field) && finite(wanted[field]) && !Object.is(wanted[field], cur[field])) ? "resize" : "move";
           const path = [...entry.of.path, id];
-          const cctx = Object.freeze({ ...ctx, id, window: readonly(other), kind: ckind, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: entry.of.id, depth, path: Object.freeze([...path]) }) });
-          const ended = withCompanion(id, () => settle(wanted, cctx, reqs, FIELDS.filter((field) => finite(wanted[field]))).rect);
+          const cctx = Object.freeze({ ...baseCtx, id, window: readonly(other), kind: ckind, current: frozen(cur), requested: frozen(wanted), companion: Object.freeze({ of: entry.of.id, depth, path: Object.freeze([...path]) }) });
+          const editableHere = FIELDS.filter((field) => finite(wanted[field]));
+          const done = withCompanion(id, () => {
+            const first = settle(wanted, cctx, reqs, editableHere, board);
+            const cut = limit(other, first.rect, ckind, cctx, reqs, editableHere, board);
+            return { rect: cut.rect, changedBy: cut.limited ? { ...first.changedBy, ...cut.changedBy } : first.changedBy };
+          });
+          const ended = done.rect;
+          board.set(id, frozen(ended));
           const by = [...new Set(Object.values(entry.by))];
-          extra.push({ id, current: cur, final: ended, requested: entry.values, ctx: cctx, depth, of: entry.of.id, by });
+          extra.push({ id, current: cur, final: ended, requested: entry.values, ctx: cctx, depth, of: entry.of.id, by, moved: done.changedBy });
           settledIds.set(id, { rect: ended, asked: entry.values, path, by });
           level.push({ id, rect: ended, ctx: cctx, path });
         }
@@ -501,7 +589,8 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
       // The command handler may still change the geometry (a window's size limits, rule-applied or its own): the
       // requirements hold for what was actually stored, not only for what was proposed.
       const stored = pick(next.windows[win.id].placement, FIELDS);
-      if (!sameFinite(stored, final)) verify({ ...final, ...stored }, Object.freeze({ ...ctx, stored: true }), reqs, open);
+      if (!sameFinite(stored, final)) verify({ ...final, ...stored }, at({ ...baseCtx, stored: true }, board, { ...final, ...stored }), reqs, open);
+      board.set(win.id, frozen({ ...final, ...stored }));
       // A detach edits only what it was asked for: the position a tiled window floats at is not a request.
       for (const field of kind === "detach" ? sent.filter((f) => f in requested) : sent) edits.push(edit(win.id, field, field in requested ? requested[field] : current[field], next.windows[win.id].placement[field]));
       for (const item of extra) {
@@ -515,42 +604,132 @@ export const createGeometryPipeline = (given, { extensions: inner, companionDept
         effects.push(...step.effects);
         // The companion's own size limits may have moved what was stored: the requirements hold for that too, or nothing is kept.
         const kept = pick(next.windows[item.id].placement, FIELDS);
-        if (!sameFinite(kept, item.final)) withCompanion(item.id, () => verify({ ...item.final, ...kept }, Object.freeze({ ...item.ctx, stored: true }), reqs, FIELDS.filter((field) => finite(kept[field]))));
+        if (!sameFinite(kept, item.final)) withCompanion(item.id, () => verify({ ...item.final, ...kept }, at({ ...item.ctx, stored: true }, board, { ...item.final, ...kept }), reqs, FIELDS.filter((field) => finite(kept[field]))));
+        board.set(item.id, frozen({ ...item.final, ...kept }));
         for (const field of changed) edits.push(edit(item.id, field, field in item.requested ? item.requested[field] : item.current[field], next.windows[item.id].placement[field]));
       }
       // With a chain allowed, say so when the last allowed hop was reached: the windows it moved were not asked for companions of their own.
       const reached = depthOf(command) > 1 && extra.some((item) => item.depth === depthOf(command));
       info = { ...info, companions: extra.map((item) => item.id), ...(depthOf(command) > 1 && extra.length ? { hops: extra.map((item) => ({ id: item.id, of: item.of, depth: item.depth, policies: item.by })) } : {}), ...(reached ? { depthLimitReached: true } : {}) };
-      return { state: next, events, effects, edits, policies: info };
+      // `checkAll` runs once per command, last (`joint` below), over what ended up stored: this says how each window got there.
+      const provenance = {};
+      const unique = (...lists) => [...new Set(lists.flat())];
+      provenance[win.id] = {
+        requested: frozen(start),
+        final: frozen(pick(next.windows[win.id].placement, FIELDS)),
+        changedBy: unique(info.effective.filter((entry) => entry.fields.length > 0).map((entry) => entry.name), limited.limited || !sameFinite(stored, final) ? ["size-limits"] : []),
+      };
+      for (const item of extra) {
+        provenance[item.id] = {
+          requested: frozen({ ...item.current, ...item.requested }),
+          final: frozen(pick(next.windows[item.id].placement, FIELDS)),
+          changedBy: unique(Object.values(item.moved ?? {})),
+          askedBy: item.by,
+        };
+      }
+      return { state: next, events, effects, edits, policies: info, joint: { ctx: baseCtx, ids: Object.keys(provenance), settled: provenance, active: reqs } };
     } catch (error) {
       if (error instanceof PolicyFault) return rejection(state, command, error, info);
       throw error;
     }
   };
 
-  /** A cancel or restore: the primary window goes back, and so does every window in `command.restore`, as one command. */
-  const restoring = (state, command, skipped) => {
-    const out = skipped(command.intent?.phase ?? "cancel");
-    if (!isObject(command.restore) || out.events.some((event) => event.type === "command/rejected")) return out;
+  /**
+   * A cancel or restore: the primary window goes back, and so does every window in `command.restore`, as one command. No
+   * preference is consulted. A window the manager recorded at the gesture's start (`command.gestureStart` names the ids whose
+   * rects it substituted itself) goes back without a check: that is where it was. Any other rect (no record: the state was
+   * loaded or replaced mid-gesture, an old log, a bare pipeline) is the caller's and is judged like any other edit: every
+   * requirement's `check`/`constrain` must hold for it, and `checkAll` runs on the result, so a restore is no way round them.
+   */
+  const restoring = (state, command, skipped, given) => {
+    const out = skipped(given.phase);
+    if (out.events.some((event) => event.type === "command/rejected")) return out;
+    const trusted = isObject(command.gestureStart) ? command.gestureStart : {};
     let next = out.state;
     const events = [...out.events];
     const effects = [...out.effects];
-    for (const [id, rect] of Object.entries(command.restore)) {
-      // A window that was closed during the gesture has nothing to go back to.
-      if (id === command.id || !Object.hasOwn(next.windows, id)) continue;
-      const step = isObject(rect) ? base(next, { type: "window/resize", id, ...pick(rect, FIELDS) }) : { ok: false, events: [{ type: "command/rejected", command: command.type, id, reason: "invalid-geometry", category: "invalid" }] };
-      if (!step.ok) return { state, events: step.events.map((event) => ({ ...event, detail: { ...(event.detail ?? {}), companion: id } })), effects: [], policies: out.policies };
-      next = step.state;
-      events.push(...step.events);
-      effects.push(...step.effects);
+    const restored = [];
+    if (isObject(command.restore)) {
+      for (const [id, rect] of Object.entries(command.restore)) {
+        // A window that was closed during the gesture has nothing to go back to.
+        if (id === command.id || !Object.hasOwn(next.windows, id)) continue;
+        const step = isObject(rect) ? base(next, { type: "window/resize", id, ...pick(rect, FIELDS) }) : { ok: false, events: [{ type: "command/rejected", command: command.type, id, reason: "invalid-geometry", category: "invalid" }] };
+        if (!step.ok) return { state, events: step.events.map((event) => ({ ...event, detail: { ...(event.detail ?? {}), companion: id } })), effects: [], policies: out.policies };
+        next = step.state;
+        events.push(...step.events);
+        effects.push(...step.effects);
+        restored.push(id);
+      }
+    }
+    // The caller's own rects (no record for the window) are judged; a window that did not move has nothing to judge.
+    const judged = [command.id, ...restored].filter((id) => !trusted[id] && Object.hasOwn(state.windows, id) && placeKeyOf(state.windows[id]) !== placeKeyOf(next.windows[id]));
+    const reqs = policies.filter((policy) => policy.kind === "requirement" && (policy.check || policy.constrain));
+    if (judged.length && reqs.length) {
+      try {
+        const intent = copyDeep(given);
+        const view = readonly(state);
+        const frozenCommand = copyDeep(command);
+        const board = new Map(judged.map((id) => [id, frozen(pick(next.windows[id].placement, FIELDS))]));
+        for (const id of judged) {
+          const win = state.windows[id];
+          const rect = Object.fromEntries(FIELDS.filter((field) => finite(next.windows[id].placement[field])).map((field) => [field, next.windows[id].placement[field]]));
+          const ctx = Object.freeze({ state: view, id, root: command.id, window: readonly(win), kind: kindOf(command, intent), intent, command: frozenCommand, current: frozen(pick(win.placement, FIELDS)), requested: frozen(rect) });
+          const here = at(ctx, board, rect);
+          const active = reqs.filter((policy) => !policy.applies || call(policy, "applies", here));
+          withCompanion(id === command.id ? undefined : id, () => verify(rect, here, active, Object.keys(rect)));
+        }
+      } catch (error) {
+        if (error instanceof PolicyFault) return rejection(state, command, error, out.policies);
+        throw error;
+      }
     }
     return { state: next, events, effects, edits: out.edits, policies: out.policies };
+  };
+
+  const checkers = policies.filter((policy) => policy.kind === "requirement" && policy.checkAll);
+
+  /**
+   * Once per accepted command, last (`update` calls it after the handler and the continuous rule policies): when the command
+   * changed the geometry of any window positioned by its placement (or how one is placed: created, mode, status, workspace,
+   * output), every requirement's `checkAll` judges the joint result. `ctx.proposal` holds those windows as they will be
+   * stored (and, for move/resize/detach, the edited window and its companions), `ctx.settled` says how each got there.
+   * A failure rejects the whole command, whatever it was.
+   */
+  const jointCheck = (before, out, command) => {
+    const given = out.joint;
+    // A move/resize/detach (it has `given`) always judges; any other command only when a floating window's rect changed. A detach
+    // floats its window, which is new geometry even when the placement it starts from is the one it already had.
+    const changed = changedFloating(before, out.state);
+    if (given && command?.type === "window/detach" && !changed.includes(given.ctx.root)) changed.push(given.ctx.root);
+    if (changed.length === 0 && !given) return undefined;
+    const ids = new Set([...changed, ...(given?.ids ?? [])].filter((id) => Object.hasOwn(out.state.windows, id)));
+    const root = given ? given.ctx.root : typeof command?.id === "string" && Object.hasOwn(out.state.windows, command.id) ? command.id : undefined;
+    const proposal = {};
+    const settled = {};
+    for (const id of ids) {
+      const placed = frozen(pick(out.state.windows[id].placement, FIELDS));
+      proposal[id] = placed;
+      const prior = Object.hasOwn(before.windows, id) ? before.windows[id] : undefined;
+      settled[id] = given?.settled[id] ?? Object.freeze({ requested: placed, final: placed, changedBy: prior && prior.constraints !== out.state.windows[id].constraints ? ["size-limits"] : [] });
+    }
+    const joined = { proposal: Object.freeze(proposal), settled: Object.freeze(settled), changed: Object.freeze(changed) };
+    // A window the command created is not in the state before: `ctx.window` is then the window as created.
+    const win = root === undefined ? undefined : Object.hasOwn(before.windows, root) ? readonly(before.windows[root]) : readonly(out.state.windows[root]);
+    const ctx = Object.freeze(given ? { ...given.ctx, stored: true, ...joined } : { state: readonly(before), id: root, root, ...(win ? { window: win } : {}), kind: "other", command: copyDeep(command), stored: true, ...joined });
+    try {
+      const active = (given?.active ?? checkers).filter((policy) => policy.checkAll && (given || !policy.applies || call(policy, "applies", ctx)));
+      verifyAll(ctx, active);
+    } catch (error) {
+      if (error instanceof PolicyFault) return rejection(before, command, error, out.policies);
+      throw error;
+    }
+    return undefined;
   };
 
   return Object.freeze({
     policies,
     /** Extension handlers (`{ "window/move": …, "window/resize": …, "window/detach": … }`) for `update`, `batch`, `replay` and `createWindowManager`. */
-    extensions: Object.freeze(Object.fromEntries(PIPELINE_COMMANDS.map((type) => [type, handler]))),
+    extensions: Object.freeze({ ...Object.fromEntries(PIPELINE_COMMANDS.map((type) => [type, handler])), ...(checkers.length ? { [JOINT]: jointCheck } : {}) }),
     describe: () => describePolicies(policies),
     /** Do any of these policies hang other windows off an edit (`companions`)? The manager then logs the depth with each geometry command. */
     chains: policies.some((policy) => typeof policy.companions === "function"),
@@ -563,7 +742,7 @@ function withCompanion(id, fn) {
   try {
     return fn();
   } catch (error) {
-    if (error instanceof PolicyFault) error.detail = { ...(error.detail ?? {}), companion: id };
+    if (id !== undefined && error instanceof PolicyFault) error.detail = { ...(error.detail ?? {}), companion: id };
     throw error;
   }
 }

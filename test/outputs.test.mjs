@@ -671,8 +671,8 @@ describe("STATE_VERSION bump and migration from version 1 (pre-outputs)", () => 
     urgent: [],
   });
 
-  test("STATE_VERSION is 3", () => {
-    assert.equal(STATE_VERSION, 3);
+  test("STATE_VERSION is 4 (2 -> 3 added rule ids, 3 -> 4 the extension-data slot)", () => {
+    assert.equal(STATE_VERSION, 4);
   });
 
   test("backfills outputs, outputOrder, focusedOutput and each workspace's output", () => {

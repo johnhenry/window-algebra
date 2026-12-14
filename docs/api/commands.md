@@ -12,12 +12,13 @@ A command is a plain object that expresses intent: `{ type: "window/focus", id: 
 - [Stacking](#stacking): [`window/raise`](#windowraise), [`window/lower`](#windowlower), [`window/set-layer`](#windowset-layer)
 - [Geometry and mode](#geometry-and-mode): [`window/move`](#windowmove), [`window/resize`](#windowresize), [`window/set-mode`](#windowset-mode), [`window/detach`](#windowdetach), [`window/toggle-floating`](#windowtoggle-floating), [`window/set-constraints`](#windowset-constraints)
 - [Status](#status): [`window/minimize`](#windowminimize), [`window/maximize`](#windowmaximize), [`window/fullscreen`](#windowfullscreen), [`window/restore`](#windowrestore), [`window/toggle-maximize`](#windowtoggle-maximize), [`window/toggle-fullscreen`](#windowtoggle-fullscreen), [`window/pop-out`](#windowpop-out), [`window/pop-in`](#windowpop-in)
-- [Properties](#properties): [`window/set-title`](#windowset-title), [`window/set-draggable`](#windowset-draggable), [`window/release-override`](#windowrelease-override), [`window/set-sticky`](#windowset-sticky), [`window/toggle-sticky`](#windowtoggle-sticky)
+- [Properties](#properties): [`window/set-data`](#windowset-data), [`window/set-title`](#windowset-title), [`window/set-draggable`](#windowset-draggable), [`window/release-override`](#windowrelease-override), [`window/set-sticky`](#windowset-sticky), [`window/toggle-sticky`](#windowtoggle-sticky)
 - [Order within a layout](#order-within-a-layout): [`window/swap`](#windowswap), [`window/promote`](#windowpromote), [`window/drop`](#windowdrop), [`window/swap-next`](#windowswap-next), [`window/swap-previous`](#windowswap-previous), [`window/move-before`](#windowmove-before), [`window/move-after`](#windowmove-after)
 - [Workspaces and the scratchpad](#workspaces-and-the-scratchpad): [`window/move-to-workspace`](#windowmove-to-workspace), [`window/to-scratchpad`](#windowto-scratchpad), [`scratchpad/toggle`](#scratchpadtoggle), [`window/from-scratchpad`](#windowfrom-scratchpad), [`workspace/create`](#workspacecreate), [`workspace/activate`](#workspaceactivate), [`workspace/remove`](#workspaceremove), [`workspace/rename`](#workspacerename), [`workspace/reorder`](#workspacereorder), [`workspace/move-to-output`](#workspacemove-to-output)
 - [Outputs](#outputs): [`output/create`](#outputcreate), [`output/remove`](#outputremove), [`output/focus`](#outputfocus), [`output/reorder`](#outputreorder)
 - [Layout](#layout): [`layout/set`](#layoutset), [`layout/to-tree`](#layoutto-tree), [`layout/set-ratio`](#layoutset-ratio), [`layout/rotate-split`](#layoutrotate-split), [`layout/resize-split`](#layoutresize-split), [`layout/toggle`](#layouttoggle)
 - [Configuration and rules](#configuration-and-rules): [`config/set`](#configset), [`rules/set`](#rulesset), [rule commands](#rule-commands)
+- [Extension data](#extension-data): [`extension/set`](#extensionset), [`extension/remove`](#extensionremove)
 - [Custom commands](#custom-commands)
 
 ## The update protocol
@@ -28,8 +29,8 @@ import { update, reduce, replay, COMMANDS } from "@johnhenry/window-algebra";
 update(state, command, extensions?, options?) → { ok, outcome, state, events, effects, edits }   // or { ok: false, outcome: "rejected", reason, category, ... }
 batch(state, commands, extensions?, options?) → the same, all or nothing, plus { steps } / { failed, steps }
 reduce(state, command, extensions?) → state          // update(...).state
-replay(state, commands, extensions?) → state         // migrate(state), then reduce each command
-COMMANDS                                              // frozen array of the 66 built-in command types
+replay(state, commands, extensions?, options?) → state // migrate(state) (and, with options.extensionData, prepare registered extension data), then reduce each command
+COMMANDS                                              // frozen array of the 69 built-in command types
 ```
 
 - `ok`, `outcome`, `edits`, `reason`, `category`, `change`: the result contract, see [Results](./manager.md#results-ok-outcome-edits-change). `outcome` is `applied`, `adjusted`, `unchanged` or `rejected`. A result whose state equals the input (deep) is `unchanged` and returns the input reference. `options.context` adds the `change` summary.
@@ -42,7 +43,7 @@ COMMANDS                                              // frozen array of the 66 
 
 `batch(state, commands, extensions?, options?)` applies the commands in order against the staged state. If one is rejected the original state comes back with no effects and `failed: { index, command, reason, category }` (later commands do not run); on success the events are concatenated, effects de-duplicated (one `render`) and `steps` lists what each command did.
 
-`COMMANDS` is `Object.keys` of the built-in handler table, 66 entries, in the order the sections below follow.
+`COMMANDS` is `Object.keys` of the built-in handler table, 69 entries, in the order the sections below follow.
 
 ## Shared behaviour
 
@@ -380,6 +381,18 @@ Reverses `window/pop-out` (`status: "normal"`). Like `window/restore` and the ot
 - **Rejections:** `unknown-window`.
 
 ## Properties
+
+### `window/set-data`
+
+```js
+{ type: "window/set-data", id, data }
+```
+
+Replaces the window's `data`, the opaque payload `window/create` takes (it was settable only at creation before 0.3.0). `data: undefined` clears it. The value is stored as given (it is yours to keep plain and serializable; for namespaced, validated, versioned data use [`extension/set`](#extensionset)). Setting what is already there is `unchanged`. Wrapped as `wm.setData(id, data, meta?)`; history, the log, replay, `history: false` and `gesture` handling are those of any command.
+
+- **Events:** `window/data-changed { id }`.
+- **Effects:** none.
+- **Rejections:** `unknown-window`.
 
 ### `window/set-title`
 
@@ -857,6 +870,34 @@ One rule at a time, by stable id, so changing one policy never means rebuilding 
 | `rule/move` | `id`, `index` (where it ends up) | `rule/moved { id, index, previous }` | `unknown-rule`, `invalid-index` |
 
 Each also emits `rules/changed`, then `window/policy-changed` for the windows a continuous rule gained or lost. Enabling an enabled rule, disabling a disabled one and moving a rule to its own place are `unchanged`. `rule/replace` keeps the rule's id and place, replaces the rest of its definition, and leaves `enabled` as it was unless the new rule says (a replacement can never silently re-enable). The new rule may repeat the `id`, never change it. Duplicate selectors are allowed: two rules with the same `match` are two rules, applied by priority and order like any other.
+
+## Extension data
+
+The slot behind these two commands is described in [Extension data](./extensions.md). Both are ordinary commands: they are logged, replayed, undone and batched, and they never touch `config`, rules or windows.
+
+### `extension/set`
+
+```js
+{ type: "extension/set", namespace, value, version? }
+```
+
+Stores `value` (plain JSON) under `namespace` in `state.extensions` as the envelope `{ version, value }`, replacing any earlier one. `namespace` is a non-empty string of at most 128 characters that is not an `Object.prototype` key (`__proto__`, `constructor`, ...). `value` is `null`, a boolean, a finite number, a string, an array or a plain object of those, at most 64 deep and `MAX_EXTENSION_BYTES` (262144) as JSON; `undefined`, functions, `Date`s, `Map`s, cycles and an own `__proto__` key are refused. The value is checked and copied in one pass, and that deep-frozen copy is what is stored (and, through the manager, logged). `version` is the schema version of the value (a non-negative integer, default 0) and is the envelope's `version`. The **manager** stamps it before the command is logged: a manager with an [`extensionData` registration](./extensions.md#registration) for the namespace validates the value against it first and stamps the registration's own `version`; any other namespace is stamped 0, whatever `version` the caller sent. A bare `update` takes `version` as given (what a replay of the logged command does). Setting what is already there (equal value, same version) is `unchanged`: no event. The slot holds at most 64 namespaces and 2 MB.
+
+- **Events:** `extension/changed { namespace }`.
+- **Effects:** none.
+- **Rejections:** `invalid-namespace`, `invalid-extension-data` (`category` invalid; `detail: { namespace, reason, ... }`: `reason` is `not-json`, `too-deep`, `too-large`, `bad-version`, or what a registration's `validate` said), `limit-exceeded` (`detail: { namespace, limit: "namespaces" | "bytes", max }`).
+
+### `extension/remove`
+
+```js
+{ type: "extension/remove", namespace }
+```
+
+Drops the namespace's envelope (value and version). Removing a namespace that has no value is `unchanged`.
+
+- **Events:** `extension/changed { namespace }`.
+- **Effects:** none.
+- **Rejections:** `invalid-namespace`.
 
 ## Custom commands
 

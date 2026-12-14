@@ -33,16 +33,17 @@ describe("a cancel restores every window the gesture moved, in one logged comman
 
   test("a restore for a window that closed meanwhile is skipped; a malformed one rejects and keeps the state", () => {
     const state = stateWith(A, B);
-    const gone = run([link], { type: "window/move", id: "a", x: 100, restore: { ghost: { x: 1 } }, intent: intentOf("cancel") }, state);
+    const began = { a: A.placement, b: B.placement };
+    const gone = run([link], { type: "window/move", id: "a", x: 100, restore: { ghost: { x: 1 } }, gestureStart: began, intent: intentOf("cancel") }, state);
     assert.equal(gone.ok, true);
-    const bad = run([link], { type: "window/move", id: "a", x: 100, restore: { b: 5 }, intent: intentOf("cancel") }, state);
+    const bad = run([link], { type: "window/move", id: "a", x: 100, restore: { b: 5 }, gestureStart: began, intent: intentOf("cancel") }, state);
     assert.deepEqual([bad.ok, bad.reason, bad.category], [false, "invalid-geometry", "invalid"]);
     assert.equal(bad.state, state);
   });
 
   test("the restore phase is never second-guessed either", () => {
     const seen = [];
-    const out = run([{ name: "spy", prefer: (r, ctx) => (seen.push(ctx.intent.phase), { x: 1 }) }], { type: "window/move", id: "a", x: 101, intent: intentOf("restore") });
+    const out = run([{ name: "spy", prefer: (r, ctx) => (seen.push(ctx.intent.phase), { x: 1 }) }], { type: "window/move", id: "a", x: 101, gestureStart: { a: { x: 101 } }, intent: intentOf("restore") });
     assert.deepEqual([seen.length, place(out.state).x, out.policies.bypassed], [0, 101, "restore"]);
   });
 });
@@ -54,16 +55,22 @@ describe("companions are re-verified after their own size limits (B2)", () => {
   const shrink = { name: "shrink", prefer: () => null, companions: (r, ctx) => (ctx.id === "a" ? { b: { x: r.x + r.width, width: 50 } } : null) };
   const minB = { ...B, constraints: { minWidth: 200 } };
 
-  for (const [label, requirement] of [["constrain", bounds], ["check", check]]) {
-    test(`a companion pushed past the stage by its minWidth rejects the whole command (${label})`, () => {
-      const state = stateWith(A, minB);
-      const out = run([shrink, requirement], { type: "window/move", id: "a", x: 450, y: 100 }, state);
-      assert.equal(out.ok, false);
-      assert.equal(out.category, "conflict");
-      assert.equal(out.detail.companion, "b");
-      assert.equal(out.state, state, "nothing was stored");
-    });
-  }
+  test("a companion pushed past the stage by its minWidth rejects the whole command (check)", () => {
+    const state = stateWith(A, minB);
+    const out = run([shrink, check], { type: "window/move", id: "a", x: 450, y: 100 }, state);
+    assert.equal(out.ok, false);
+    assert.equal(out.category, "conflict");
+    assert.equal(out.detail.companion, "b");
+    assert.equal(out.state, state, "nothing was stored");
+  });
+
+  // The size limit is applied to the companion's rect before the requirements judge it (and before ctx.proposal shows it), so a
+  // requirement that can repair the limited rect does: the companion is kept, at the limit, inside the stage.
+  test("a companion pushed past the stage by its minWidth is repaired by a constrain requirement, after the limit", () => {
+    const out = run([shrink, bounds], { type: "window/move", id: "a", x: 450, y: 100 }, stateWith(A, minB));
+    assert.equal(out.ok, true);
+    assert.deepEqual([place(out.state, "b").x, place(out.state, "b").width], [400, 200]);
+  });
 
   test("a companion that fits after its limits is kept", () => {
     const out = run([shrink, bounds], { type: "window/move", id: "a", x: 100, y: 100 }, stateWith(A, minB));
@@ -261,7 +268,7 @@ describe("the edge magnet is a built-in preference (deferral)", () => {
       assert.equal(place(update(stateWith(A), { type: "window/move", id: "a", x: 176, magnet: bad }, createGeometryPipeline([]).extensions).state).x, 176);
     }
     assert.throws(() => createGeometryPipeline([{ name: "magnet", prefer: () => null }]), TypeError);
-    const cancel = update(stateWith(A), { ...move(176), intent: intentOf("cancel") }, createGeometryPipeline([]).extensions);
+    const cancel = update(stateWith(A), { ...move(176), gestureStart: { a: { x: 176, y: 100 } }, intent: intentOf("cancel") }, createGeometryPipeline([]).extensions);
     assert.equal(place(cancel.state).x, 176);
   });
 });

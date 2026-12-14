@@ -122,6 +122,12 @@ export const MESSAGES = Object.freeze({
   "invalid-intent": "The gesture intent is malformed.",
   disposed: "The manager is disposed: it takes no more commands.",
   "foreign-reference": "That window reference belongs to another manager.",
+  "invalid-namespace": "An extension namespace is a non-empty string of at most 128 characters.",
+  "invalid-extension-data": "The extension data is not plain JSON of a storable size, or its registration refused it (detail.reason says why).",
+  "future-extension-version": "The extension data was written by a newer version than this registration supports.",
+  "invalid-state": "The state is malformed (detail.reason says what).",
+  "limit-exceeded": "The extension-data slot would pass its limit of 64 namespaces or 2 MB.",
+  "invalid-window-data": "A window's data must be plain JSON of a storable size.",
 });
 
 /** A reason: data only (`{ reason, effect, ...detail }`). */
@@ -481,6 +487,7 @@ export const explainResult = (state, command, result) => {
     dryRun: true,
     command: typeof command?.type === "string" ? command.type : undefined,
     ...(id === undefined ? {} : { target: id }),
+    ...(typeof command?.namespace === "string" ? { namespace: command.namespace } : {}),
     available: result.ok,
     wouldBe,
     because,
@@ -490,3 +497,24 @@ export const explainResult = (state, command, result) => {
 
 /** `explainResult` for a dry run `update` makes itself (built-in handlers, plus `extensions`). Never changes anything. */
 export const explainCommand = (state, command, extensions) => explainResult(state, command, update(state, command, extensions));
+
+/**
+ * The extension-data slot as facts: `{ ok: true, namespaces: [{ namespace, version, registered, bytes, supported? }] }`, in
+ * state order. `version` is the schema version the value was written at (0 when no registration stamped one); `registered` says whether
+ * a registration (`context.registered`, the manager's `extensionNamespaces`) covers it, and `supported` is the version that
+ * registration is at. `bytes` is the size of the value as JSON.
+ */
+export const inspectExtensions = (state, context = {}) => {
+  const registered = new Map((context.registered ?? []).map((item) => [item.namespace, item.version]));
+  const slot = state.extensions ?? {};
+  return {
+    ok: true,
+    namespaces: Object.keys(slot).map((namespace) => ({
+      namespace,
+      version: slot[namespace].version,
+      registered: registered.has(namespace),
+      ...(registered.has(namespace) ? { supported: registered.get(namespace) } : {}),
+      bytes: new TextEncoder().encode(JSON.stringify(slot[namespace].value)).length,
+    })),
+  };
+};

@@ -34,6 +34,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
   lastScratchpad: null,             // default target of `scratchpad/toggle {}`
   urgent: [],                       // urgent window ids, oldest first
   ruleSeq: 0,                       // counter behind generated rule ids (rule-<n>); only goes up (the manager adds a high-water mark across undo/reset/load)
+  extensions: {},                   // extension data: { [namespace]: { version, value } } (see ./extensions.md)
 }
 ```
 
@@ -53,6 +54,7 @@ Logical (intent) state is one plain, JSON-serializable object. It describes what
 | `stack` | Stacking order **within each layer**, bottom to top. Every window appears in exactly one layer's list (its `layer`). A tiled window's position here does not affect painting (see `paintOrder` in [Queries](./queries.md)). |
 | `lastScratchpad` | The most recently hidden or shown scratchpad window, used when `scratchpad/toggle` has no `id`. |
 | `urgent` | Ids with an urgency hint, oldest first. |
+| `extensions` | The [extension-data slot](./extensions.md): plain JSON a package keeps under its own namespace (`"@johnhenry/constrain/window-algebra"`), one `{ version, value }` envelope per namespace (the schema version it was written at travels with the data), with history, log, replay, snapshots and `diffStates` like the rest of the state. Policies see it read-only as `ctx.state.extensions`. Nothing in the library reads it, and rules, `config/set` and window commands never touch it. |
 | `ruleSeq` | The counter behind generated rule ids (`rule-1`, `rule-2`, ...). It only goes up, and a `rule-<n>` id you choose moves it too, so a removed rule's id is not generated again; the manager's high-water mark (see [Queries › Rules](./queries.md#rules)) covers undo, `reset` and `load`. |
 
 ## Window record

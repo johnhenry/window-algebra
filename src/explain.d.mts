@@ -123,6 +123,8 @@ export interface CommandExplanation {
   command: string | undefined;
   /** The window the command names, when it exists. */
   target?: string;
+  /** The extension-data namespace the command names (`extension/set`, `extension/remove`). */
+  namespace?: string;
   /** Whether the command would be accepted: `wouldBe.ok`. */
   available: boolean;
   /** What dispatching the command would return (the standard result contract, without the state). */
@@ -139,10 +141,30 @@ export function explainCommand(state: State, command: Command, extensions?: Loos
 export function explainResult(state: State, command: Command | { type?: unknown; id?: unknown }, result: UpdateResult): CommandExplanation;
 
 
+/** One namespace of the extension-data slot as facts. */
+export interface ExtensionNamespaceInfo {
+  namespace: string;
+  /** The schema version the value was written at (0 when none is recorded). */
+  version: number;
+  /** Does a registration cover this namespace? */
+  registered: boolean;
+  /** The version that registration is at, when `registered`. */
+  supported?: number;
+  /** The size of the value as JSON, in bytes. */
+  bytes: number;
+}
+export interface ExtensionInspection {
+  ok: true;
+  namespaces: ExtensionNamespaceInfo[];
+}
+/** The extension-data slot as facts; `context.registered` is the manager's `extensionNamespaces`. */
+export function inspectExtensions(state: State, context?: { registered?: ReadonlyArray<{ namespace: string; version: number }> }): ExtensionInspection;
+
 /** What `createWindowManager({ explain })` takes: this module's namespace (`import * as explain from "@johnhenry/window-algebra/explain"`). */
 export interface ExplainModule {
   inspectWindow: typeof inspectWindow;
   explainWindow: typeof explainWindow;
   explainResult: typeof explainResult;
   explainCommand?: typeof explainCommand;
+  inspectExtensions?: typeof inspectExtensions;
 }
