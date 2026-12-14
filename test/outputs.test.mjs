@@ -671,8 +671,8 @@ describe("STATE_VERSION bump and migration from version 1 (pre-outputs)", () => 
     urgent: [],
   });
 
-  test("STATE_VERSION is 2", () => {
-    assert.equal(STATE_VERSION, 2);
+  test("STATE_VERSION is 3", () => {
+    assert.equal(STATE_VERSION, 3);
   });
 
   test("backfills outputs, outputOrder, focusedOutput and each workspace's output", () => {

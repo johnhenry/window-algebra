@@ -79,7 +79,7 @@ Read-only, pure functions over a state. They never mutate their input. Every que
 
 ## Rules
 
-Declarative window rules, in the spirit of xmonad `ManageHooks`, i3 `for_window` and EWMH window types. `config.rules` is an ordered array of `{ match?, set? }`. The rules are applied by [`window/create`](./commands.md#windowcreate) and replaced by [`rules/set`](./commands.md#rulesset) or `config/set { rules }`.
+Declarative window rules, in the spirit of xmonad `ManageHooks`, i3 `for_window` and EWMH window types. `config.rules` is an ordered array of `{ id, match?, set?, enabled?, priority?, lifetime? }`. Rules are applied by [`window/create`](./commands.md#windowcreate) (creation-time defaults) and kept in force on existing windows (continuous policies); they are managed one at a time by the [`rule/*` commands](./commands.md#rule-commands) (see [the manager's rule handles](./manager.md#rules-individual-handles)) or replaced wholesale by [`rules/set`](./commands.md#rulesset) or `config/set { rules }`.
 
 ```js
 [
@@ -121,12 +121,44 @@ A rule with any other top-level key, or unknown `match`/`set` keys, is invalid.
 
 | Export | Description |
 | --- | --- |
-| `matchRules(state, win)` | Indices of `state.config.rules` whose `match` accepts `win` (a record or any window-shaped object), in rule order. Applies nothing, and never throws: an uncompilable `titleRegex` simply fails to match. |
-| `validRules(rules)` | `true` when `rules` is an array of well-formed rules. |
+| `matchRules(state, win)` | Indices of `state.config.rules` whose `match` accepts `win` (a record or any window-shaped object), enabled or not, in list order. Applies nothing, and never throws: an uncompilable `titleRegex` simply fails to match. |
+| `effectiveRules(state, win, { lifetime }?)` | Indices of the rules that would act on `win`: enabled and matching, **in application order** (lowest priority first, ties in list order). `lifetime` narrows to `"creation"` or `"continuous"`. |
+| `rulesFor(state, id)` | `{ ok: true, id, matching, effective, governed }`: the three views kept apart (below), or `{ ok: false, outcome: "rejected", reason: "unknown-window", category: "missing" }`. |
+| `listRules(state)`, `findRule(state, id)` | Every rule as a view `{ id, index, enabled, priority, lifetime, match, set }`; the index of a rule id (or -1). |
+| `governedFields(win)` | The continuous policies in force on a window record: `{ field: { state: "applied", rule, value } \| { state: "overridden" } }`. |
+| `validRules(rules)`, `validRule(rule)` | `true` when `rules` is an array of well-formed rules (ids optional), or one rule is. |
+| `CONTINUOUS_FIELDS`, `LIFETIMES` | `["draggable", "constraints"]`, `["creation", "continuous"]` |
 | `MATCH_FIELDS` | `["role", "id", "idPrefix", "title", "titleRegex", "app", "parent"]` |
 | `SET_FIELDS` | `["mode", "layer", "workspace", "placement", "status", "draggable", "constraints", "anchor"]` |
 
-Precedence at `window/create`: the role defaults come first, then the matched rules in order (a later rule wins field by field), then the command's own explicitly set fields, which always win.
+Precedence at `window/create`: the role defaults come first, then the enabled, matching **creation** rules in application order (a later one wins field by field), then the command's own explicitly set fields, which always win. Continuous rules are applied right after, by the reconciliation described below.
+
+### Rule fields: identity, order, lifetime
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The stable handle. Unique in the list. A rule without one gets `rule-<n>` from `state.ruleSeq`, a counter that only goes up (an id you choose as `rule-<n>` moves it too), so within one state's history a removed rule's id is not generated again. Undo, `reset`, `restoreState` and `load` swap in states with an older counter, so the **manager** keeps a high-water mark that never goes down (the largest of every `ruleSeq` and `rule-<n>` id it has seen) and puts it into the `rule/add`, `rules/set` and `config/set { rules }` commands it dispatches (`ruleSeq`); a generated id is therefore never handed out twice by one manager, a stale handle to a removed rule stays stale, and the log replays to the same ids. |
+| `enabled` | Default `true`. A disabled rule stays in the list, keeps its place and acts on nothing. Only `false` is stored. |
+| `priority` | Default `0` (a finite number). Rules apply from the lowest priority to the highest, so **the highest wins a field**; equal priorities keep list order, so **the later rule wins a tie**. `rule/move` reorders within a priority. |
+| `lifetime` | `"creation"` (default) or `"continuous"`. |
+
+**Creation-time defaults vs continuous policies.** A `"creation"` rule is a default: it fills in a window's fields once, as `window/create` builds it, and then it is over. Adding, editing, enabling, disabling or removing it never touches a window that exists, and nothing it did is ever taken back, so a user's later edit can never be reset by it. A `"continuous"` rule is a policy: it governs a field of every window that matches it, for as long as it matches. Its `set` is limited to the plain record fields `draggable` and `constraints` (`CONTINUOUS_FIELDS`); structural fields such as `mode`, `workspace` or `layer` go through layouts and stacking and are creation-only (a continuous rule that sets one is `invalid-rule`).
+
+**How a continuous policy behaves.** After every accepted command, windows that changed (all windows when the rules changed) are reconciled against the enabled continuous rules (see `src/state/policy.mjs`). For each governed field the window keeps a *lease* in `window.policy[field]`:
+
+| Situation | Result |
+| --- | --- |
+| A rule starts to match (it was added or enabled, or the window's title/app/role/parent changed, or the window was just created) | The rule's value is written and a lease `{ rule, base, applied }` is stored; `base` is what the field held before. `constraints` merge over the window's own and the size is re-clamped, as at creation. Event `window/policy-changed { change: "applied" }`. |
+| Several rules govern the field | The application order decides (priority, then list order); `constraints` merge key by key. If the winner changes the lease follows it (`updated`). |
+| Someone else changes the field (`window/set-draggable`, `window/set-constraints`, ...) | The lease becomes `{ overridden: true }` (`overridden`). **An override lasts as long as the window does: user edits always win.** The rules never write that field again, whatever their priority; editing, re-prioritising, reordering, disabling and re-enabling or removing and re-adding the rule, the window ceasing to match and matching again, and a bulk `setRules` do not change that. A field the `window/create` command set itself starts out overridden, but only if a continuous rule existed when the window was created: a continuous rule added later takes over a value that was set at creation, because nothing marked it as a user's. |
+| `window/release-override { id, field }` (`wm.clearOverride(id, field)`) | The only way to lift an override: the marker goes (`window/override-released`) and the rules take the field at once if they still match (`window/policy-changed { change: "applied" }`). `unchanged` when the field is not overridden; `unknown-window`, `invalid-field` otherwise. |
+| The match ends (the rule is disabled or removed, the window stops matching, or the rule vanishes in a bulk replacement) and the field still holds `applied` | The field goes back to `base` (`withdrawn`). |
+| The match ends and the field is not the rule's any more | The user's value stays (`released`); an override marker stays too. |
+| A `constraints` policy clamped the size and the match ends | The lease also remembers the size before the clamp (`size: { from, to }`). If the window is still at `to`, `from` is restored with the constraints; a size the user changed since is left alone. A looser limit (a replaced rule) is applied to the original size, not to the already clamped one. |
+
+Applying a continuous rule to existing windows is a state change like any other: it is part of the same command (and undo step) that added the rule, it is replayed identically, and it serializes with the state.
+
+**Matching, effective, governing.** `rulesFor(state, id)` (and `wm.rulesFor(target)`) keeps three questions apart: `matching` is every rule whose `match` accepts the window, enabled or not; `effective` is the enabled ones, in the order they apply (the last to set a field wins it); `governed` is what the continuous policies hold on the window *right now* (`applied` with the rule and value, or `overridden`). A rule can match without being effective (disabled) and be effective without governing anything (a creation rule, or one the user overrode).
 
 ## `presentationContext(state)`
 

@@ -39,7 +39,8 @@ assert.deepEqual(up.state.urgent, []); // ...and the urgent list
 assert.equal(up.state.focusedOutput, DEFAULT_OUTPUT); // 1 -> 2 backfilled a single output
 assert.deepEqual(up.state.outputs[DEFAULT_OUTPUT].workspaces, ["main"]);
 assert.ok(update(up.state, { type: "window/create", id: "x" }).state.windows.x); // and it works
-assert.deepEqual(Object.keys(MIGRATIONS).map(Number), [0, 1]);
+assert.equal(up.state.ruleSeq, 0); // 2 -> 3 backfilled the rule-id counter
+assert.deepEqual(Object.keys(MIGRATIONS).map(Number), [0, 1, 2]);
 
 // A current state passes through as the same reference.
 assert.equal(migrate(current).state, current);

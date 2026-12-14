@@ -59,7 +59,7 @@ Focus moves into the input on open and returns to the element that had it on clo
 | `restoreFocus` | Default `true`. |
 | `injectStyles` | Default `true`: add `THEME_CSS` and `PALETTE_CSS` once to `document.head` (`style[data-wm-palette-style]`). With `false`, supply the rules yourself; they read only `--wa-*` [theme tokens](./theming.md). |
 
-Returns `{ open({ query }?), close(), toggle(), isOpen, element, detach() }`. `element` is the backdrop (`[data-wm-palette-backdrop]`).
+Returns `{ open({ query }?), close(), toggle(), isOpen, element, dispose(), detach() }` (`dispose()` and `detach()` are the same idempotent release). `element` is the backdrop (`[data-wm-palette-backdrop]`).
 
 `parseShortcut(shortcut)` and `matchesShortcut(parsed, keydownEvent)` are exported for custom bindings.
 
@@ -67,7 +67,7 @@ Returns `{ open({ query }?), close(), toggle(), isOpen, element, detach() }`. `e
 
 | Export | Description |
 | --- | --- |
-| `COMMAND_CATALOG` | `{ [type]: { title, group, fields, requires?, keywords? } }`, one entry for **each of the 58 built-in commands**; a test keeps it equal to `COMMANDS`. |
+| `COMMAND_CATALOG` | `{ [type]: { title, group, fields, requires?, keywords? } }`, one entry for **each of the 66 built-in commands**; a test keeps it equal to `COMMANDS`. |
 | `paletteEntries(state, { query, exclude, catalog }?)` | The available entries, filtered and ranked: `{ type, title, group, fields, keywords, score, ranges }` (`ranges` index into `title`). |
 | `fuzzyMatch(query, text)` | `{ score, ranges }` or `null`. Case-insensitive, spaces in the query ignored. |
 | `REQUIREMENTS`, `isAvailable(state, type)` | The `requires` tokens (`window`, `windows2`, `focus`, `urgent`, `floating`, `tiled`, `restorable`, `poppedOut`, `scratchpad`, `workspace`, `workspaces2`, `outputs2`) and whether a command is available. |

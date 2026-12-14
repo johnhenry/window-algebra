@@ -27,7 +27,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 
 | Event | Fields | Emitted by |
 | --- | --- | --- |
-| `window/created` | `id`, `rules?` (matched rule indices; present only if any matched) | `window/create` |
+| `window/created` | `id`, `rules?` (indices of the creation-time rules applied: enabled, matching, in application order; present only if any were), `ruleIds?` (the same rules' ids) | `window/create` |
 | `window/closed` | `id` | `window/close`, once per removed window, descendants first |
 | `window/focused` | `id`, `previous` (id or `null`) | the focus policy, when the focused window changes |
 | `focus/redirected` | `requested`, `id` (the modal that received focus instead) | the focus policy, when modal redirection applies |
@@ -47,6 +47,7 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `window/dropped` | `id`, `target`, `zone`, `op`, `workspace`, `tiled?` (`true` when a floating window joined the layout) | `window/drop` |
 | `window/reordered` | `id`, `target`, `position` (`"before"`/`"after"`) | `window/move-before`, `window/move-after` |
 | `window/draggable-changed` | `id`, `draggable` | `window/set-draggable` |
+| `window/override-released` | `id`, `field` | `window/release-override` (then `window/policy-changed` if a rule takes the field) |
 | `window/sticky-changed` | `id`, `sticky` | `window/set-sticky`, `window/toggle-sticky` |
 | `window/urgent-changed` | `id`, `urgent` | `window/set-urgent`; the focus policy (`urgent: false`) when clearing on focus |
 | `window/workspace-changed` | `id`, `workspace` | `window/move-to-workspace` (not emitted for the silent moves inside `workspace/remove`) |
@@ -84,7 +85,14 @@ The table lists every event type (47), grouped by subject. "Emitted by" names co
 | `layout/split-resized` | `workspace`, `path` | `layout/resize-split` |
 | `layout/toggled` | `workspace`, `layout` | `layout/toggle` |
 | `config/changed` | `patch` | `config/set` |
-| `rules/changed` | `rules` | `rules/set` |
+| `rules/changed` | `rules` | `rules/set`, `config/set` with `rules`, and every `rule/*` command that changes the list (after its own event) |
+| `rule/added` | `id`, `index` | `rule/add` |
+| `rule/replaced` | `id`, `index` | `rule/replace` |
+| `rule/removed` | `id`, `index` (where it was) | `rule/remove` |
+| `rule/enabled` | `id`, `index` | `rule/enable`, `rule/toggle` |
+| `rule/disabled` | `id`, `index` | `rule/disable`, `rule/toggle` |
+| `rule/moved` | `id`, `index`, `previous` | `rule/move` |
+| `window/policy-changed` | `id`, `field` (`draggable` or `constraints`), `change` (`applied`, `updated`, `withdrawn`, `released`, `overridden`), `rule?` | any command that makes a continuous rule take, change, give back or leave a window's field; see [Rules](./queries.md#rules) |
 
 ### Manager-only events
 
@@ -93,8 +101,9 @@ These never come from `update`. The manager sends them to subscribers with `comm
 | Event | Fields | Emitted by |
 | --- | --- | --- |
 | `history/changed` | none | `wm.undo()` / `wm.redo()`, when the state actually changed. Followed by the `window/focused` / `window/blurred` event (and a `focus` effect to `onEffect`) when the restored state has a different focus |
-| `state/loaded` | none | `wm.load()` on success (and the same focus events as above) |
-| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`), `version?` | `wm.load()` on failure; the state is left untouched |
+| `state/loaded` | none | `wm.load()` and `wm.restoreState()` on success (and the same focus events as above) |
+| `state/reset` | `history` (`"keep"` or `"clear"`) | `wm.reset()` when it changed anything (and the same focus events) |
+| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`), `version?` | `wm.load()` and `wm.restoreState()` on failure; the state is left untouched |
 
 ## Ordering
 

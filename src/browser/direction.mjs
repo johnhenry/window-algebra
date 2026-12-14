@@ -9,6 +9,8 @@
  * `createState({ config: { direction: "rtl" } })` still works on a plain page.
  */
 
+import { makeDisposable } from "../lifecycle.mjs";
+
 /** "rtl" | "ltr" if the page says so for `element`, else `undefined`. */
 export const pageDirection = (element) => {
   const view = element.ownerDocument?.defaultView;
@@ -44,11 +46,5 @@ export const attachDirection = ({ wm, element, observe = true }) => {
     observer = new Observer(refresh);
     observer.observe(doc.documentElement, { attributes: true, attributeFilter: ["dir"], subtree: true });
   }
-  return {
-    direction: () => pageDirection(element),
-    refresh,
-    detach() {
-      observer?.disconnect();
-    },
-  };
+  return makeDisposable({ direction: () => pageDirection(element), refresh }, () => observer?.disconnect(), ["detach"]);
 };

@@ -4,6 +4,7 @@
  * palette and direction following. Importing this touches no DOM; calling
  * the functions does. These types use the DOM lib (`Element`, `Document`).
  */
+import type { Disposer } from "../types/lifecycle.mjs";
 import type {
   Command,
   CommandType,
@@ -52,8 +53,25 @@ export function createSurfaceRegistry(initial?: Record<string, Surface>): Surfac
 
 // ------------------------------------------------------------------ schedulers
 
-/** Coalesce commits to one per frame (only the most recently scheduled task runs). */
-export function createFrameScheduler(requestFrame?: (task: () => void) => unknown): Scheduler;
+/** Cancels the one task it came from: a no-op once that task ran or another task replaced it. */
+export interface TaskToken {
+  cancel(): void;
+}
+/** A scheduler that can drop or run its pending task. */
+export interface FrameScheduler {
+  /** Schedule a task; the token cancels this task and no other. */
+  (task: () => void): TaskToken;
+  /** Drop the pending task (and its frame): nothing runs. */
+  cancel(): void;
+  /** Run the pending task now, if there is one. */
+  flush(): void;
+}
+/**
+ * Coalesce commits to one per frame (only the most recently scheduled task runs). `cancelFrame` undoes `requestFrame`'s
+ * return value; it defaults to the matching browser/timer cancel only when `requestFrame` is the default too (a custom
+ * `requestFrame` alone is never given a cancel that did not make its handle).
+ */
+export function createFrameScheduler(requestFrame?: (task: () => void) => unknown, cancelFrame?: (handle: any) => void): FrameScheduler;
 /** Run tasks immediately. */
 export function immediateScheduler(task: () => void): void;
 
@@ -167,7 +185,11 @@ export interface DomRenderer extends Renderer {
   release(id: string): { element: Element; surface?: Surface } | undefined;
   /** The reverse of `release`. */
   adopt(id: string, element: Element, surface?: Surface): void;
+  /** Release the renderer (idempotent). `destroy()` is the same call; a commit that arrives afterwards is ignored. */
+  dispose(): void;
   destroy(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
   /** Debug: the inline style text recorded for a key. */
   styleOf(key: string): string | undefined;
 }
@@ -260,8 +282,12 @@ export interface AttachInputOptions {
    */
   coordinates?: StageCoordinates;
 }
-/** Wire pointer, keyboard and touch events inside `root` to commands. Returns `detach`. */
-export function attachInput(options: AttachInputOptions): () => void;
+/** The function `attachInput` returns: call it to detach (as before), or `dispose()` / `using` it. Idempotent. */
+export interface InputDetach extends Disposer {
+  (): void;
+}
+/** Wire pointer, keyboard and touch events inside `root` to commands. Returns the detacher (also a `Disposer`). */
+export function attachInput(options: AttachInputOptions): InputDetach;
 /** The keymap `keyboard: true` uses. Written for left-to-right; the left/right arrows swap under `rtl`. */
 export const DEFAULT_MOVE_KEYS: Readonly<Record<string, CommandType>>;
 
@@ -272,6 +298,9 @@ export interface Popouts {
   popIn(id: string): UpdateResult;
   isPoppedOut(id: string): boolean;
   detach(): void;
+  dispose(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
 }
 export interface AttachPopoutsOptions {
   wm: WindowManager<any>;
@@ -324,7 +353,11 @@ export interface Sync {
   peers(): string[];
   /** Send a pending gesture snapshot now. */
   flush(): void;
+  /** Same as `dispose()`. Idempotent. */
   detach(): void;
+  dispose(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
 }
 /** Keep the window managers of several tabs in step: state snapshots, last writer wins by Lamport clock. */
 export function attachSync(options: AttachSyncOptions): Sync;
@@ -376,6 +409,9 @@ export interface Palette {
   /** The backdrop element. */
   readonly element: Element;
   detach(): void;
+  dispose(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
 }
 /** A WAI-ARIA combobox/listbox command palette for a window manager. */
 export function createPalette(options: PaletteOptions): Palette;
@@ -399,6 +435,9 @@ export interface DirectionHandle {
   direction(): "rtl" | "ltr" | undefined;
   refresh(): void;
   detach(): void;
+  dispose(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
 }
 /** Keep `config.direction` in step with the page's `dir`. */
 export function attachDirection(options: { wm: WindowManager<any>; element: Element; observe?: boolean }): DirectionHandle;

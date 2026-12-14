@@ -115,6 +115,8 @@ export interface WindowRecord {
   /** Visible on every workspace of its output. */
   sticky?: true;
   scratchpad?: true;
+  /** Continuous rule policies in force, per field; present only while one governs the window. */
+  policy?: Partial<Record<ContinuousField, PolicyLease>>;
 }
 
 // ------------------------------------------------------------------ layouts
@@ -294,10 +296,43 @@ export interface RuleSet {
   anchor?: AnchorOptions | null;
 }
 
+/** When a rule acts: `"creation"` once, on a window as it is created (a default); `"continuous"` while the window matches (a policy). */
+export type RuleLifetime = "creation" | "continuous";
+/** The `set` keys a `"continuous"` rule may hold. */
+export type ContinuousField = "draggable" | "constraints";
+
+/** A rule as you write it. `id` is optional: the core assigns `rule-<n>` to a rule without one. */
 export interface Rule {
+  /** The stable handle; unique in the list. Giving one in `rules/set` keeps handles to that rule valid. */
+  id?: string;
   match?: RuleMatch;
   set?: RuleSet;
+  /** Default `true`. A disabled rule stays in the list and acts on nothing. */
+  enabled?: boolean;
+  /** Default `0`. Rules apply lowest first, so the highest wins a field; equal priorities keep list order (later wins). */
+  priority?: number;
+  /** Default `"creation"`. A `"continuous"` rule's `set` is limited to `draggable` and `constraints`. */
+  lifetime?: RuleLifetime;
 }
+/** A rule as stored in `config.rules`: it always has an id; defaults (`enabled: true`, `priority: 0`, `lifetime: "creation"`) are not stored. */
+export interface StoredRule extends Rule {
+  id: string;
+}
+/** A rule with every default spelled out, as `wm.rules`, `listRules` and `rulesFor` return it. */
+export interface RuleView {
+  id: string;
+  /** Position in `config.rules`. */
+  index: number;
+  enabled: boolean;
+  priority: number;
+  lifetime: RuleLifetime;
+  match: RuleMatch;
+  set: RuleSet;
+}
+/** What a continuous rule holds on one field of a window (`window.policy`). */
+export type PolicyLease = { rule: string; base: unknown; applied: unknown } | { overridden: true };
+/** A governed field as `rulesFor(...).governed` reports it. */
+export type GovernedField = { state: "applied"; rule: string; value: unknown } | { state: "overridden" };
 
 // ------------------------------------------------------------------ config
 
@@ -334,13 +369,14 @@ export interface Config {
   inset: number;
   defaultPlacement: Placement;
   drag: DragConfig;
-  rules: Rule[];
+  rules: StoredRule[];
   urgency: { clearOnFocus: boolean };
   snap: SnapConfig;
 }
 
 /** What `createState({ config })` accepts: any subset, the nested objects merged one level deep. */
-export type ConfigInput = Partial<Omit<Config, "drag" | "urgency" | "snap">> & {
+export type ConfigInput = Partial<Omit<Config, "drag" | "urgency" | "snap" | "rules">> & {
+  rules?: Rule[];
   drag?: Partial<DragConfig>;
   urgency?: Partial<Config["urgency"]>;
   snap?: Partial<SnapConfig>;
@@ -371,6 +407,8 @@ export interface State {
   lastScratchpad: string | null;
   /** Urgent window ids, oldest first. */
   urgent: string[];
+  /** Counter behind generated rule ids (`rule-<n>`). It only goes up, so a removed rule's generated id is never reused. */
+  ruleSeq: number;
 }
 
 export interface WorkspaceInput {

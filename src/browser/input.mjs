@@ -46,6 +46,7 @@ import { DEFAULT_CONFIG } from "../state/create.mjs";
 import { createDomRenderer } from "./dom.mjs";
 import { createTouchGestures, touchOptions, touchTokens } from "./touch.mjs";
 import { coordinateSpace } from "./coordinates.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 
 /** Elements that handle their own pointer input, even inside a drag handle. */
 const INTERACTIVE = "[data-wm-command], button, a, input, select, textarea, label, [contenteditable]";
@@ -1524,7 +1525,9 @@ export const attachInput = (options) => {
     keydown: onRootKeyDown,
   };
   for (const [type, fn] of Object.entries(listeners)) root.addEventListener(type, fn);
-  return () => {
+  // The returned function still detaches (callable detacher); it is also a disposable (`dispose()`, `Symbol.dispose`).
+  const detach = () => handle.dispose();
+  const handle = makeDisposable(detach, () => {
     if (drag) endDrag(false);
     if (gesture) endGesture(false);
     if (splitter) endSplitter(false);
@@ -1534,5 +1537,6 @@ export const attachInput = (options) => {
     touchGestures?.detach();
     if (touchOpts) root.removeAttribute("data-wm-touch");
     unsubscribe?.();
-  };
+  });
+  return handle;
 };

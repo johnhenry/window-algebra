@@ -17,6 +17,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `update` / `wm.dispatch` / `wm.simulate` | `{ ok: false, outcome: "rejected", state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [], reason, category }` |
 | `batch` / `wm.transaction` / `wm.batch` | the same, plus `failed: { index, command, reason, category }` and `steps`; the original state, no effects |
 | `wm.load` | returns `null`; subscribers get `state/load-rejected { reason, version? }` |
+| `wm.restoreState` | the standard rejection (`reason` is one of the load reasons, with its `category`), and the same `state/load-rejected` event |
 | `migrate` | `{ ok: false, state: null, reason, version? }` |
 | `validate` (layout trees) | `{ ok: false, errors: [{ path, message }] }` |
 | `previewDrop`, `dropTargetAt` | `null` |
@@ -30,8 +31,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | Category | Reasons |
 | --- | --- |
 | invalid | `invalid-command`, `invalid-id`, every `invalid-*` and `missing-*` reason (`invalid-geometry`, `invalid-config`, `missing-id`, ...), `unknown-command`, and the unknown enum values `unknown-layer`, `unknown-layout`, `unknown-mode`, `unknown-role`, `unknown-status`, `unknown-zone` |
-| missing | `unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`, `foreign-reference` |
-| conflict | `duplicate-id`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, ... and any extension reason not listed |
+| missing | `unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`, `unknown-rule`, `foreign-reference` |
+| conflict | `duplicate-id`, `duplicate-rule-id`, `disposed`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, ... and any extension reason not listed |
 | failed | `handler-threw` |
 
 | Reason | Commands (or source) |
@@ -59,7 +60,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `invalid-geometry` | `window/move`, `window/resize` (and so `wm.move`, `wm.resize`, `wm.edit` with a bad value) |
 | `invalid-constraints` | `window/set-constraints` |
 | `invalid-path` | `layout/resize-split` |
-| `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder` |
+| `invalid-field` | `window/release-override` (`field` is not `draggable` or `constraints`) |
+| `invalid-index` | `layout/resize-split`, `workspace/reorder`, `output/reorder`, `rule/add`, `rule/move` |
 | `invalid-weights` | `layout/resize-split` |
 | `missing-value` | `layout/resize-split` |
 | `missing-weights` | `layout/resize-split` (a `delta` on columns/rows before any sizes are stored) |
@@ -67,6 +69,10 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `not-bsp` | `layout/rotate-split` |
 | `invalid-config` | `config/set` |
 | `invalid-rules` | `rules/set` |
+| `invalid-rule` | `rule/add`, `rule/replace` (malformed rule, a `set` field a continuous rule cannot hold, or a replacement whose `id` differs) |
+| `unknown-rule` | `rule/replace`, `rule/remove`, `rule/enable`, `rule/disable`, `rule/toggle`, `rule/move` (no rule has that id: a stale handle) |
+| `duplicate-rule-id` | `rule/add`, `rules/set`, `config/set { rules }` (an id held twice) |
+| `disposed` | the manager, after `wm.dispose()`: every command, `transaction`, `batch`, `restoreState` and `reset` |
 | `invalid-urgent` | `window/set-urgent` |
 | `invalid-sticky` | `window/set-sticky` |
 | `no-urgent-window` | `focus/urgent` |
@@ -107,6 +113,11 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `createResize` | `TypeError` | an unknown edge |
 | `wm.move`, `wm.resize`, `wm.edit` | `TypeError` | a patch that is not a plain object, an unknown field, a field that belongs to the other method, or the removed positional form (see [Migrating to 0.2.0](../migration/0.2.0.md)). A bad *value* is an `invalid-geometry` rejection instead. |
 | `wm.ref` | `TypeError` | an empty or non-string id, or a reference from another manager |
+| `wm.rule` | `TypeError` | an empty or non-string id, or a handle from another manager |
+| `wm.subscribe`, `wm.observe*` | `TypeError` | a listener (or selector) that is not a function, a bad target, an unknown option or `equals`; a foreign reference as the target; any call from inside a `simulate`/`transaction` callback |
+| `wm.reset` | `TypeError` | `history` is not `"keep"` or `"clear"` |
+| `wm.own` | `TypeError` | a value that is not a function or an object with `dispose`, `detach` or `destroy` |
+| `wm.dispose` | whatever an owned resource threw | after releasing all the others (several failures: an `AggregateError`) |
 | `createCoordinateSpaces(...).convert` | `TypeError` | an unknown space or output, an ambiguous output, or a non-positive scale |
 | `defineHandlers` | `TypeError` | not an object, or a value that is not a function |
 | `defineWindowAlgebraElement` | `Error` | no `customElements`/`HTMLElement` available and none passed in |

@@ -19,7 +19,7 @@ They live next to the source (`.d.mts` beside `.mjs`), so `files: ["src"]` alrea
 
 ## Commands: a discriminated union
 
-`Command` is a union of 58 interfaces keyed by `type`, each with its exact payload. Narrow it with `switch (command.type)`, and `update`, `wm.dispatch` and every convenience method are checked against it.
+`Command` is a union of 66 interfaces keyed by `type`, each with its exact payload. Narrow it with `switch (command.type)`, and `update`, `wm.dispatch` and every convenience method are checked against it.
 
 ```ts
 import { update, type Command, type CommandOf, type Event } from "@johnhenry/window-algebra";

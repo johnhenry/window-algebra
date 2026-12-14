@@ -26,7 +26,7 @@ let s = run(createState({ workspaces: ["main", "logs"] }), {
   ],
 });
 const created = update(s, { type: "window/create", id: "term-1" });
-assert.deepEqual(created.events[0], { type: "window/created", id: "term-1", rules: [0] });
+assert.deepEqual(created.events[0], { type: "window/created", id: "term-1", rules: [0], ruleIds: ["rule-1"] });
 assert.equal(created.state.windows["term-1"].mode, "floating");
 s = run(created.state, { type: "window/create", id: "term-2", mode: "tiled" });
 assert.equal(s.windows["term-2"].mode, "tiled"); // the caller's own field beat the rule

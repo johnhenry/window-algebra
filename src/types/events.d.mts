@@ -3,7 +3,7 @@
  * policy may redirect or refuse it). Effects describe work for the effectful
  * shell. Both are discriminated unions keyed by `type`.
  */
-import type { Constraints, DropOp, DropZone, Layer, LayoutSpec, Mode, Placement, Rule, Status, ConfigPatch } from "./state.mjs";
+import type { Constraints, DropOp, DropZone, Layer, LayoutSpec, Mode, Placement, Rule, StoredRule, ContinuousField, Status, ConfigPatch } from "./state.mjs";
 
 /** Why a command was refused. `command/rejected.reason` is one of these (an extension may add its own). */
 export type RejectionReason =
@@ -30,6 +30,7 @@ export type RejectionReason =
   | "invalid-constraints"
   | "invalid-path"
   | "invalid-index"
+  | "invalid-field"
   | "invalid-weights"
   | "missing-value"
   | "missing-weights"
@@ -61,7 +62,11 @@ export type RejectionReason =
   | "zone-disabled"
   | "too-small"
   | "blocked"
-  | "foreign-reference";
+  | "foreign-reference"
+  | "unknown-rule"
+  | "invalid-rule"
+  | "duplicate-rule-id"
+  | "disposed";
 
 /** Why `wm.load` (or `migrate`) refused a state. */
 export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path";
@@ -80,8 +85,10 @@ export interface CommandRejected {
 export interface WindowCreated {
   type: "window/created";
   id: string;
-  /** Indices of the `config.rules` that matched; present only when at least one did. */
+  /** Indices of the `config.rules` applied as creation defaults (enabled, matching, in application order); present only when at least one was. */
   rules?: number[];
+  /** The same rules' ids. */
+  ruleIds?: string[];
 }
 export interface WindowClosed {
   type: "window/closed";
@@ -184,6 +191,12 @@ export interface WindowDraggableChanged {
   type: "window/draggable-changed";
   id: string;
   draggable: boolean;
+}
+/** A user's edit stopped holding a continuous-rule field back (`window/release-override`); the rules may take it again. */
+export interface WindowOverrideReleased {
+  type: "window/override-released";
+  id: string;
+  field: ContinuousField;
 }
 export interface WindowStickyChanged {
   type: "window/sticky-changed";
@@ -305,7 +318,48 @@ export interface ConfigChanged {
 }
 export interface RulesChanged {
   type: "rules/changed";
-  rules: Rule[];
+  rules: StoredRule[];
+}
+export interface RuleAdded {
+  type: "rule/added";
+  id: string;
+  index: number;
+}
+export interface RuleReplaced {
+  type: "rule/replaced";
+  id: string;
+  index: number;
+}
+export interface RuleRemoved {
+  type: "rule/removed";
+  id: string;
+  /** Where it was. */
+  index: number;
+}
+export interface RuleEnabled {
+  type: "rule/enabled";
+  id: string;
+  index: number;
+}
+export interface RuleDisabled {
+  type: "rule/disabled";
+  id: string;
+  index: number;
+}
+export interface RuleMoved {
+  type: "rule/moved";
+  id: string;
+  index: number;
+  previous: number;
+}
+/** A continuous rule acted on (or let go of) one field of a window. */
+export interface WindowPolicyChanged {
+  type: "window/policy-changed";
+  id: string;
+  field: ContinuousField;
+  /** `applied` a rule took the field; `updated` another value or rule took over; `withdrawn` the match ended and the field went back; `released` it ended but the user's value stays; `overridden` the user changed it, so the rule leaves it. */
+  change: "applied" | "updated" | "withdrawn" | "released" | "overridden";
+  rule?: string;
 }
 
 // ------------------------------------------------------------------ manager-only
@@ -315,6 +369,11 @@ export interface HistoryChanged {
 }
 export interface StateLoaded {
   type: "state/loaded";
+}
+/** `wm.reset()` went back to the baseline. */
+export interface StateReset {
+  type: "state/reset";
+  history: "keep" | "clear";
 }
 export interface StateLoadRejected {
   type: "state/load-rejected";
@@ -345,6 +404,7 @@ export type UpdateEvent =
   | WindowDropped
   | WindowReordered
   | WindowDraggableChanged
+  | WindowOverrideReleased
   | WindowStickyChanged
   | WindowUrgentChanged
   | WindowWorkspaceChanged
@@ -367,10 +427,17 @@ export type UpdateEvent =
   | LayoutSplitResized
   | LayoutToggled
   | ConfigChanged
-  | RulesChanged;
+  | RulesChanged
+  | RuleAdded
+  | RuleReplaced
+  | RuleRemoved
+  | RuleEnabled
+  | RuleDisabled
+  | RuleMoved
+  | WindowPolicyChanged;
 
 /** Events only the manager sends (to subscribers, with `command` set to `null`). */
-export type ManagerEvent = HistoryChanged | StateLoaded | StateLoadRejected;
+export type ManagerEvent = HistoryChanged | StateLoaded | StateReset | StateLoadRejected;
 
 /** Every event type. */
 export type Event = UpdateEvent | ManagerEvent;

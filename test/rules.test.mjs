@@ -171,7 +171,7 @@ describe("window rules: serialization and undo", () => {
     const rules = [{ match: { role: "dialog" }, set: { layer: "modal" } }];
     const state = reduce(createState(), { type: "rules/set", rules });
     const revived = JSON.parse(JSON.stringify(state));
-    assert.deepEqual(revived.config.rules, rules);
+    assert.deepEqual(revived.config.rules, [{ id: "rule-1", ...rules[0] }]);
   });
 
   test("log + replay reproduces rule-affected windows identically", () => {
@@ -199,7 +199,7 @@ describe("window rules: serialization and undo", () => {
   test("config/set can also set rules directly", () => {
     const rules = [{ set: { layer: "top" } }];
     const state = reduce(createState(), { type: "config/set", rules });
-    assert.deepEqual(state.config.rules, rules);
+    assert.deepEqual(state.config.rules, [{ id: "rule-1", ...rules[0] }]);
     const out = reduce(state, { type: "window/create", id: "a" });
     assert.equal(out.windows.a.layer, "top");
   });

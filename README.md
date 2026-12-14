@@ -59,9 +59,9 @@ Node ≥ 26 (`engines.node`) for the pure core in Node. In the browser, use it t
 
 Entry points: `@johnhenry/window-algebra` (everything pure, plus the manager), `/browser` (renderer, input, surfaces, schedulers, pop-outs), `/react`, `/element`, and the narrower `/algebra`, `/transforms`, `/layouts` and `/css`. See [the entry-point table](docs/api/README.md#entry-points).
 
-**Upgrading from 0.1.x:** `wm.move` and `wm.resize` take an object patch now (a breaking change; the commands are unchanged). See [Migrating to 0.2.0](docs/migration/0.2.0.md).
+**Upgrading from 0.1.x:** `wm.move` and `wm.resize` take an object patch now (a breaking change; the commands are unchanged), window rules carry stable ids (`STATE_VERSION` 3), and `subscribe` is a little stricter. Everything else is additive: disposal (`dispose()`, `using`), `observe`/`observeWindow`/`observeSelector`, `snapshot`/`restoreState`/`clone`/`reset`, individual rule handles. See [Migrating to 0.2.0](docs/migration/0.2.0.md).
 
-**TypeScript:** every entry point ships declarations (a `types` condition on each export), with `Command` and `Event` as discriminated unions keyed by `type` and exact payloads for all 58 commands. No build step and no `@types` package. See [TypeScript types](docs/api/types.md).
+**TypeScript:** every entry point ships declarations (a `types` condition on each export), with `Command` and `Event` as discriminated unions keyed by `type` and exact payloads for all 66 commands. No build step and no `@types` package. See [TypeScript types](docs/api/types.md).
 
 ## Quick start
 
@@ -171,7 +171,7 @@ const out = update(state, { type: "window/create", id: "editor" });
 // out.effects → [{ type: "render" }, { type: "focus", id: "editor" }]
 ```
 
-The 58 built-in commands (`COMMANDS`), each documented with payload, events, effects and rejections in [Commands](docs/api/commands.md):
+The 66 built-in commands (`COMMANDS`), each documented with payload, events, effects and rejections in [Commands](docs/api/commands.md):
 
 - **Windows:** `window/create`, `window/close` (cascades to child windows), `window/focus`, `window/blur`, `focus/next`, `focus/previous`, `window/raise`, `window/lower`, `window/set-layer`, `window/move`, `window/resize`, `window/set-mode`, `window/toggle-floating`, `window/minimize`, `window/maximize`, `window/fullscreen`, `window/restore`, `window/toggle-maximize`, `window/toggle-fullscreen`, `window/pop-out`, `window/pop-in`, `window/set-title`, `window/set-constraints`, `window/swap`, `window/promote`, `window/move-to-workspace`, `window/set-urgent`, `focus/urgent`
 - **Drag and drop:** `window/drop`, `window/detach`, `window/swap-next`, `window/swap-previous`, `window/move-before`, `window/move-after`, `window/set-draggable`
@@ -179,11 +179,11 @@ The 58 built-in commands (`COMMANDS`), each documented with payload, events, eff
 - **Workspaces:** `workspace/create`, `workspace/activate`, `workspace/remove`, `workspace/rename`, `workspace/reorder`
 - **Outputs:** `output/create`, `output/remove`, `output/focus`, `output/reorder`, `workspace/move-to-output`
 - **Layout:** `layout/set`, `layout/set-ratio`, `layout/rotate-split`, `layout/resize-split`, `layout/toggle`, `layout/to-tree`
-- **Config and rules:** `config/set`, `rules/set`
+- **Config and rules:** `config/set`, `rules/set`, `rule/add`, `rule/replace`, `rule/remove`, `rule/enable`, `rule/disable`, `rule/toggle`, `rule/move`
 
 Add your own with `update(state, command, { "my/command": handler })`, or pass `extensions` to `createWindowManager`; the handler maps are [typed by command type](docs/api/types.md#handler-maps), so each handler's `command` is narrowed and `dispatch` and `simulate` infer your commands. The 47 event types are catalogued in [Events](docs/api/events.md), and the read-only queries (`isVisible`, `focusable`, `paintOrder`, `modalTarget`, …) in [Queries](docs/api/queries.md).
 
-`createWindowManager` wraps all of this imperatively: `wm.dispatch`, `wm.create`/`focus`/`close`/…, object-based geometry (`wm.move(id, { x })`, `wm.resize(id, { width })`, `wm.edit(id, { x, width })`; omitted fields are preserved, see [Migrating to 0.2.0](docs/migration/0.2.0.md)), stable `wm.ref(id)` window references, `subscribe`, undo/redo, a command log where `replay(wm.origin, wm.log)` always equals `wm.getState()`, `serialize`/`load` with [migration](docs/api/versioning.md), and one renderer per output. See [The manager](docs/api/manager.md).
+`createWindowManager` wraps all of this imperatively: `wm.dispatch`, `wm.create`/`focus`/`close`/…, object-based geometry (`wm.move(id, { x })`, `wm.resize(id, { width })`, `wm.edit(id, { x, width })`; omitted fields are preserved, see [Migrating to 0.2.0](docs/migration/0.2.0.md)), stable `wm.ref(id)` window references, `subscribe` and disposable `observe`/`observeWindow`/`observeSelector`, `dispose()`, `snapshot`/`restoreState`/`clone`/`reset`, individual rule handles (`wm.addRule`, `wm.rule(id)`), undo/redo, a command log where `replay(wm.origin, wm.log)` always equals `wm.getState()`, `serialize`/`load` with [migration](docs/api/versioning.md), and one renderer per output. See [The manager](docs/api/manager.md).
 
 ## Layouts, modifiers and drag-and-drop
 
@@ -204,7 +204,7 @@ The built-in commands encode window-manager policy borrowed from xmonad, i3/sway
 - **Focus is not stacking.** Raising on focus is a policy (`config.focusRaises`). Stacking is per layer (`background`, `normal`, `top`, `modal`, `popover`, `notification`, `system`), and raising a window raises its descendants above it. Tiled windows paint above the background layer and beneath everything else (`paintOrder`).
 - **The modal graph.** Focusing a window with an open modal descendant focuses the deepest modal instead. A blocked window's contents are `inert`, but the window itself stays hit-testable, so a click on it redirects focus instead of falling through.
 - **Roles are semantic.** `dialog` anchors to its parent's centre, `menu`/`popover`/`tooltip` anchor by side, and `notification` sits in a corner: `derive` decides, not the application.
-- **Rules** (`config.rules`, like `ManageHooks` or `for_window`) set `mode`, `layer`, `workspace`, … at `window/create`. The caller's explicit fields always win.
+- **Rules** (`config.rules`, like `ManageHooks` or `for_window`) set `mode`, `layer`, `workspace`, … at `window/create` (creation defaults), or keep `draggable` and `constraints` in force on matching windows (continuous policies, which a user's own edit overrides and which give the field back when the match ends). Each rule has a stable id, a priority and can be enabled, disabled, replaced or moved on its own. The caller's explicit fields always win.
 - **Scratchpad (i3), sticky (EWMH), urgency (EWMH/X11), pop-out (GoldenLayout/Dockview), multiple outputs (sway).** All of these are pure state: `window/to-scratchpad` + `scratchpad/toggle`; `window/set-sticky`; `window/set-urgent` + `focus/urgent`; `window/pop-out`/`pop-in`; and `output/*` with a per-output `derive(state, { output })`.
 - **Gestures are one step.** Commands sharing a `gesture` token form one undo step and one log entry, so a whole drag undoes at once.
 - **Selection is not an edit.** `history: { ignore: ["window/focus", "window/raise", …] }` (or `history: false` on one command) applies and logs a command without making it an undo step, so undo skips focus and stacking changes. See [Keeping commands out of undo](docs/api/manager.md#keeping-commands-out-of-undo).
@@ -252,7 +252,7 @@ See [Framework bindings](docs/api/bindings.md).
 | Page | |
 | --- | --- |
 | [State](docs/api/state.md) | state shape, records, constants, every `config` key and default |
-| [Commands](docs/api/commands.md) | all 58 commands: payloads, events, effects, rejections |
+| [Commands](docs/api/commands.md) | all 66 commands: payloads, events, effects, rejections |
 | [Events](docs/api/events.md) | all 47 event types and the two effects |
 | [Queries](docs/api/queries.md) | visibility, focus, stacking, rules, `presentationContext` |
 | [Layout algebra](docs/api/algebra.md) | primitives, options, validation, transforms |
@@ -349,6 +349,9 @@ A layout **modifier** (`smart-gaps`, `mirror`, …) is the other extension point
 - **Typed handler maps check what you annotate.** Custom commands are inferred only from a `createWindowManager<C>` type argument or from handlers whose `command` parameter is annotated; an unannotated handler gets `never`. Types cannot see commands registered at run time (a `Record<string, CommandHandler>` registry yields a manager that accepts built-ins only), and a handler's returned events and effects are checked only structurally.
 - **Outcomes describe the command, not the pixels; transactions are synchronous.** `outcome: "adjusted"` and `edits` cover geometry commands (`move`, `resize`, `detach`) and what a custom handler reports; other commands are `applied`, `unchanged` or `rejected` only. `change` is opt-in because it snapshots the state. `transaction`/`simulate(fn)` take a synchronous callback (an async one throws), roll back manager edits only (not your own side effects), and a transaction made only of ignored commands is not an undo step. `move` and `edit` take pixels or `"center"`, not CSS lengths.
 - **Undo restores whole states.** History holds snapshots, not inverse commands, so an ignored (focus or stacking) change is undone together with the recorded step before it, and one made after an undo is discarded by the next undo or redo; undo cannot take back a move while keeping a later focus.
+- **Disposal releases what the library owns, not what you handed it.** `wm.dispose()` closes observations and drops pending commits but does not destroy the renderers you passed (give them to `wm.own()`), a stage's `dispose()` never disposes the manager it was given, and a disposed manager only reads (commands are rejected `disposed`). A throwing `equals` or selector is reported to `onError` (or rethrown asynchronously) and never reaches the command that triggered it. The types need `esnext.disposable` in `lib`.
+- **Observation is about records and selections, not causes.** `observeWindow` reports changes to a window's record, so a focus change is not one (select `focus.window` for that); scheduled delivery coalesces to the last value and drops a round trip, so it is not an event log (`log` and the `events` of a notification are). `clone` copies configuration and the immutable state, never renderers, schedulers, callbacks, subscriptions, the log or the undo history, and a `snapshot` of a state with a function layout spec loses that spec.
+- **Rule policies are narrow on purpose.** Only `draggable` and `constraints` can be continuous: structural fields (`mode`, `workspace`, `layer`, `status`, `placement`, `anchor`) go through layouts and stacking and stay creation-time defaults. A policy gives a field back only while the user has not touched it, applying `constraints` clamps the size once and does not restore it when the policy ends, and a window created with a field set explicitly is never governed on that field until the match ends and starts again. Rules match on selectors, not on arbitrary predicates.
 - **The bindings commit once per animation frame.** `<wa-stage>` and `WindowManagerStage` coalesce commits with `createFrameScheduler()`, so a hidden tab (which never runs `requestAnimationFrame`) does not repaint until it is shown again. Pass `schedule: immediateScheduler` for synchronous commits.
 
 ## Family

@@ -1,5 +1,6 @@
 import { poppedOutWindows } from "../state/queries.mjs";
 import { setChromeTitle } from "./chrome.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 
 /**
  * GoldenLayout/Dockview-style pop-out: move a window's rendered DOM into a
@@ -278,13 +279,12 @@ export const attachPopouts = ({ wm, renderer, surfaceFor, open } = {}) => {
     }
   });
 
-  return {
-    popOut,
-    popIn,
-    isPoppedOut: (id) => popups.has(id),
-    detach() {
+  return makeDisposable(
+    { popOut, popIn, isPoppedOut: (id) => popups.has(id) },
+    () => {
       unsubscribeAll();
       for (const id of [...popups.keys()]) closePopup(id, { popIn: false });
     },
-  };
+    ["detach"],
+  );
 };

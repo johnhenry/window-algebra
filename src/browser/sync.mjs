@@ -31,6 +31,7 @@
  *   pops a locally popped-out window back in.
  */
 import { createFrameScheduler } from "./scheduler.mjs";
+import { makeDisposable } from "../lifecycle.mjs";
 
 export const SYNC_CHANNEL = "window-algebra";
 const PROTOCOL = 1;
@@ -208,14 +209,17 @@ export const attachSync = ({ wm, channel = SYNC_CHANNEL, id = randomId(), schedu
   pageEvents?.addEventListener("pagehide", onPageHide);
   pageEvents?.addEventListener("pageshow", onPageShow);
 
-  return {
+  const handle = {
     id,
     get clock() {
       return clock;
     },
     peers: () => [...peers],
     flush: send,
-    detach() {
+  };
+  return makeDisposable(
+    handle,
+    () => {
       if (!live) return;
       send();
       live = false;
@@ -227,5 +231,6 @@ export const attachSync = ({ wm, channel = SYNC_CHANNEL, id = randomId(), schedu
       else if (port.onmessage === onMessage) port.onmessage = null;
       if (ownsChannel) port.close?.();
     },
-  };
+    ["detach"],
+  );
 };

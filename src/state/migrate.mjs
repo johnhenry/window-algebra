@@ -91,6 +91,23 @@ export const MIGRATIONS = {
       focusedOutput: state.focusedOutput ?? DEFAULT_OUTPUT,
     };
   },
+  // 2 → 3: window rules got stable ids (the handle for `rule/*` commands) and the state a `ruleSeq` counter for
+  // generating them. Give each existing rule `rule-<position>` (unless it already has an id) and continue the
+  // counter after the last one, so ids are deterministic and a later `rule/add` cannot collide. Windows carry no
+  // new required field (`policy` only appears once a continuous rule governs one).
+  2: (state) => {
+    const taken = new Set((state.config?.rules ?? []).map((rule) => rule?.id).filter((id) => id !== undefined));
+    let seq = 0;
+    const rules = (state.config?.rules ?? []).map((rule) => {
+      if (rule?.id !== undefined || rule === null || typeof rule !== "object") return rule;
+      let id;
+      do id = `rule-${++seq}`;
+      while (taken.has(id));
+      taken.add(id);
+      return { id, ...rule };
+    });
+    return { ...state, version: 3, ruleSeq: state.ruleSeq ?? seq, ...(state.config ? { config: { ...state.config, rules } } : {}) };
+  },
 };
 
 /**

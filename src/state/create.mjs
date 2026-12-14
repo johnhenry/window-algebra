@@ -1,6 +1,7 @@
 /**
  * The logical (intent) state of the windowing world. Plain, serializable data.
  */
+import { validRules, assignRuleIds } from "./rules.mjs";
 
 /** Stacking layers, bottom to top. Ordering within a layer lives in `state.stack`. */
 export const LAYERS = Object.freeze(["background", "normal", "top", "modal", "popover", "notification", "system"]);
@@ -14,7 +15,7 @@ export const STATUSES = Object.freeze(["normal", "minimized", "maximized", "full
  * The current state shape's version. Bump this and add a step to `MIGRATIONS`
  * (see `state/migrate.mjs`) whenever a change to the state shape needs one.
  */
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 
 /** The id of the output every state starts with (sway-style: single output until more are created). */
 export const DEFAULT_OUTPUT = "primary";
@@ -142,6 +143,8 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
   );
   if (list.length === 0) throw new TypeError("createState(): at least one workspace is required.");
   const output = createOutput({ id: DEFAULT_OUTPUT, workspaces: list.map((ws) => ws.id) });
+  // Rules given here get their ids the same way `rules/set` gives them.
+  const ruled = config.rules === undefined ? undefined : numberRules(config.rules);
   return {
     version: STATE_VERSION,
     config: {
@@ -150,7 +153,10 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
       drag: { ...DEFAULT_CONFIG.drag, ...config.drag },
       urgency: { ...DEFAULT_CONFIG.urgency, ...config.urgency },
       snap: { ...DEFAULT_CONFIG.snap, ...config.snap },
+      ...(ruled ? { rules: ruled.rules } : {}),
     },
+    /** Counter behind generated rule ids (`rule-<n>`); only goes up within a state's history (the manager's high-water mark covers undo, reset and load). */
+    ruleSeq: ruled ? ruled.seq : 0,
     windows: {},
     workspaces: Object.fromEntries(list.map((ws) => [ws.id, ws])),
     workspaceOrder: list.map((ws) => ws.id),
@@ -174,6 +180,15 @@ export const createState = ({ workspaces = ["main"], layout, config = {} } = {})
     /** Ids of windows currently marked urgent, oldest first. */
     urgent: [],
   };
+};
+
+/** Ids and canonical form for a rule list given to `createState` (the same as `rules/set`; a malformed list throws). */
+const numberRules = (rules) => {
+  if (!Array.isArray(rules)) throw new TypeError("createState(): config.rules must be an array.");
+  if (!validRules(rules)) throw new TypeError("createState(): config.rules holds a malformed rule (unknown keys, bad values, or a continuous rule that sets more than draggable/constraints).");
+  const assigned = assignRuleIds({ ruleSeq: 0 }, rules);
+  if (assigned.reason) throw new TypeError("createState(): config.rules has a repeated rule id.");
+  return assigned;
 };
 
 /** Normalise a window description into a full window record. */

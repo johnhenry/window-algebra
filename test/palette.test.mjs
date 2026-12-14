@@ -30,7 +30,7 @@ const rich = () => {
 describe("the command catalog", () => {
   test("describes every built-in command, and nothing else", () => {
     assert.deepEqual(Object.keys(COMMAND_CATALOG).sort(), [...COMMANDS].sort());
-    assert.equal(Object.keys(COMMAND_CATALOG).length, 58);
+    assert.equal(Object.keys(COMMAND_CATALOG).length, 66);
   });
 
   test("every entry is well formed: a title, a group, known field kinds, unique field names, known requirements", () => {

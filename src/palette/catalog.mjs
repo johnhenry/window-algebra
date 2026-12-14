@@ -69,6 +69,7 @@ export const COMMAND_CATALOG = Object.freeze({
   "window/pop-out": entry("Pop window out", "State", [win(undefined, { where: "shown" })], { requires: ["window"], keywords: "detach separate browser window" }),
   "window/pop-in": entry("Pop window back in", "State", [win(undefined, { where: "poppedOut" })], { requires: ["poppedOut"] }),
   "window/set-title": entry("Rename window", "Windows", [win(), text("title", "New title")], { requires: ["window"], keywords: "title" }),
+  "window/release-override": entry("Give a field back to the rules", "Windows", [win(), text("field", "Field (draggable or constraints)", { default: "draggable" })], { requires: ["window"], keywords: "policy rule override" }),
   "window/set-draggable": entry("Pin or unpin window", "Windows", [win(), bool("draggable", "Draggable", { default: false })], { requires: ["window"], keywords: "lock" }),
   "window/set-sticky": entry("Set window sticky", "Windows", [win(), opt(bool("sticky", "Sticky", { default: true }))], { requires: ["window"] }),
   "window/toggle-sticky": entry("Toggle sticky", "Windows", [win()], { requires: ["window"] }),
@@ -107,6 +108,13 @@ export const COMMAND_CATALOG = Object.freeze({
   // ---- configuration
   "config/set": entry("Change configuration", "Configuration", [json("patch", "Config patch as JSON, e.g. {\"gap\": 8}", { spread: true })], { keywords: "settings gap inset" }),
   "rules/set": entry("Set window rules", "Configuration", [json("rules", "Rules as JSON array")], { keywords: "match" }),
+  "rule/add": entry("Add rule", "Configuration", [json("rule", "Rule as JSON, e.g. {\"match\": {\"app\": \"term\"}, \"set\": {\"mode\": \"floating\"}}")], { keywords: "policy match" }),
+  "rule/replace": entry("Replace rule", "Configuration", [text("id", "Rule id"), json("rule", "New rule as JSON")], { keywords: "policy edit" }),
+  "rule/remove": entry("Remove rule", "Configuration", [text("id", "Rule id")], { keywords: "policy delete" }),
+  "rule/enable": entry("Enable rule", "Configuration", [text("id", "Rule id")], { keywords: "policy on" }),
+  "rule/disable": entry("Disable rule", "Configuration", [text("id", "Rule id")], { keywords: "policy off" }),
+  "rule/toggle": entry("Toggle rule", "Configuration", [text("id", "Rule id")], { keywords: "policy" }),
+  "rule/move": entry("Reorder rule", "Configuration", [text("id", "Rule id"), num("index", "Position (0 = first)")], { keywords: "policy order" }),
 });
 
 // ------------------------------------------------------------------ availability

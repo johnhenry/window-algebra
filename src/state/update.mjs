@@ -17,7 +17,8 @@ import { bspInsert, bspRemove, bspSetRatio, bspRotate, bspNodeAt, bspSetRatioAt,
 import { treeFrom, treeFromBsp, treeSetSizesAt, treeReconcile, treeIds, treeResolveShown } from "../layouts/tree.mjs";
 import { modalTarget, descendantsOf, focusable, isVisible, isBlocked, isDescendantOf, isSticky, fullscreenWindow, visibleWindows, shownTiledIds } from "./queries.mjs";
 import { dropHandlers, swapWindows, DRAG_MODES, isDroppable } from "./drops.mjs";
-import { matchRules, validRules, foldRuleSets, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
+import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, findRule, hasContinuous, CONTINUOUS_FIELDS, SET_FIELDS as RULE_SET_FIELDS } from "./rules.mjs";
+import { reconcilePolicies } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
@@ -294,6 +295,20 @@ const geometryEdits = (id, command, placement) =>
 
 const merge = (a, b) => result(b.state, [...a.events, ...b.events], [...a.effects, ...b.effects]);
 
+/** Install a new `config.rules` list (and the id counter), saying what happened and that the list changed. */
+const setRules = (state, rules, events, seq = state.ruleSeq ?? 0) =>
+  result({ ...state, config: { ...state.config, rules }, ruleSeq: seq }, [...events, { type: "rules/changed", rules }], [RENDER]);
+
+const toggleRule = (state, command, enabled) => {
+  const at = findRule(state, command.id);
+  if (at === -1) return rejected(state, command, "unknown-rule");
+  const old = state.config.rules[at];
+  if ((old.enabled !== false) === enabled) return result(state);
+  const { enabled: _was, ...rest } = old;
+  const rule = enabled ? rest : { ...rest, enabled: false };
+  return setRules(state, state.config.rules.map((r, i) => (i === at ? rule : r)), [{ type: enabled ? "rule/enabled" : "rule/disabled", id: command.id, index: at }]);
+};
+
 const handlers = {
   "window/create"(state, command) {
     const { id } = command;
@@ -305,8 +320,14 @@ const handlers = {
     if (command.layer !== undefined && !LAYERS.includes(command.layer)) return rejected(state, command, "unknown-layer");
     if (command.mode !== undefined && !MODES.includes(command.mode)) return rejected(state, command, "unknown-mode");
     let win = createWindowRecord(command, state);
-    const appliedRules = matchRules(state, win);
+    // Creation defaults: the enabled rules that match, lowest priority first. Continuous rules are kept by
+    // `reconcilePolicies` after the command; a field this command set itself is never theirs.
+    const appliedRules = effectiveRules(state, win, { lifetime: "creation" });
     if (appliedRules.length) win = applyRulePatch(win, foldRuleSets(state, appliedRules), command);
+    if (hasContinuous(state.config.rules)) {
+      const claimed = CONTINUOUS_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(command, field));
+      if (claimed.length) win = { ...win, policy: Object.fromEntries(claimed.map((field) => [field, { overridden: true }])) };
+    }
     if (!state.workspaces[win.workspace]) return rejected(state, command, "unknown-workspace");
     // A modal dialog on another workspace than its parent would block a window the user can see with a dialog they cannot.
     if (win.modal && win.parent && state.windows[win.parent].workspace !== win.workspace) {
@@ -317,7 +338,10 @@ const handlers = {
     next = bspAdd(next, win, state.focus.window);
     next = { ...next, stack: { ...next.stack, [win.layer]: [...next.stack[win.layer], id] } };
     const createdEvent = { type: "window/created", id };
-    if (appliedRules.length) createdEvent.rules = appliedRules;
+    if (appliedRules.length) {
+      createdEvent.rules = appliedRules;
+      createdEvent.ruleIds = appliedRules.map((index) => state.config.rules[index].id);
+    }
     const created = result(next, [createdEvent], [RENDER]);
     if (command.focus === false || win.workspace !== next.activeWorkspace) return created;
     return merge(created, applyFocus(next, id));
@@ -577,6 +601,21 @@ const handlers = {
     return result(setWindow(state, command.id, { title: String(command.title ?? "") }), [
       { type: "window/retitled", id: command.id, title: command.title },
     ], [RENDER]);
+  },
+
+  /**
+   * Hand a field a user's edit has been holding back to the continuous rules again (`{ id, field }`). The rules
+   * take it at once if they still match; nothing else ever lifts an override. `unchanged` when the field is not overridden.
+   */
+  "window/release-override"(state, command) {
+    const win = state.windows[command.id];
+    if (!win) return rejected(state, command, "unknown-window");
+    if (!CONTINUOUS_FIELDS.includes(command.field)) return rejected(state, command, "invalid-field");
+    if (!win.policy?.[command.field]?.overridden) return result(state);
+    const { [command.field]: _released, ...rest } = win.policy;
+    const { policy: _old, ...plain } = win;
+    const next = { ...state, windows: { ...state.windows, [win.id]: Object.keys(rest).length ? { ...plain, policy: rest } : plain } };
+    return result(next, [{ type: "window/override-released", id: win.id, field: command.field }], [RENDER]);
   },
 
   "window/set-constraints"(state, command) {
@@ -1137,7 +1176,7 @@ const handlers = {
 
   /** Shallow patch; plain-object values (drag, defaultPlacement) merge one level deep. */
   "config/set"(state, command) {
-    const { type: _type, ...patch } = command;
+    const { type: _type, ruleSeq: floor, ...patch } = command;
     if (Object.keys(patch).some((key) => !CONFIG_KEYS.includes(key))) return rejected(state, command, "invalid-config");
     if (patch.focusRaises !== undefined && typeof patch.focusRaises !== "boolean") return rejected(state, command, "invalid-config");
     if (patch.direction !== undefined && patch.direction !== "ltr" && patch.direction !== "rtl") return rejected(state, command, "invalid-config");
@@ -1177,14 +1216,77 @@ const handlers = {
     for (const [key, value] of Object.entries(patch)) {
       config[key] = isPlainObject(value) && isPlainObject(config[key]) ? { ...config[key], ...value } : value;
     }
-    return result({ ...state, config }, [{ type: "config/changed", patch }], [RENDER]);
+    let next = { ...state, config };
+    if (patch.rules !== undefined) {
+      const assigned = assignRuleIds(state, patch.rules, floor);
+      if (assigned.reason) return rejected(state, command, assigned.reason);
+      next = { ...next, config: { ...config, rules: assigned.rules }, ruleSeq: assigned.seq };
+    }
+    // `patch` is what was asked for; the stored rules (with their ids) are in `rules/changed`.
+    return result(next, [{ type: "config/changed", patch }, ...(patch.rules === undefined ? [] : [{ type: "rules/changed", rules: next.config.rules }])], [RENDER]);
   },
 
   /** Replace `config.rules` wholesale. Shorthand for `config/set` with just `rules`. */
   "rules/set"(state, command) {
     const { rules } = command;
     if (!validRules(rules)) return rejected(state, command, "invalid-rules");
-    return result({ ...state, config: { ...state.config, rules: [...rules] } }, [{ type: "rules/changed", rules }], [RENDER]);
+    const assigned = assignRuleIds(state, rules, command.ruleSeq);
+    if (assigned.reason) return rejected(state, command, assigned.reason);
+    return setRules(state, assigned.rules, [], assigned.seq);
+  },
+
+  /** Add one rule (`{ rule, index? }`; default: at the end). The id is `rule.id`, or the next generated one. */
+  "rule/add"(state, command) {
+    const { rule, index } = command;
+    if (!validRule(rule)) return rejected(state, command, "invalid-rule");
+    const list = state.config.rules;
+    if (index !== undefined && !(Number.isInteger(index) && index >= 0 && index <= list.length)) return rejected(state, command, "invalid-index");
+    if (rule.id !== undefined && findRule(state, rule.id) !== -1) return rejected(state, command, "duplicate-rule-id");
+    const at = index ?? list.length;
+    const assigned = assignRuleIds(state, [...list.slice(0, at), rule, ...list.slice(at)], command.ruleSeq);
+    return setRules(state, assigned.rules, [{ type: "rule/added", id: assigned.rules[at].id, index: at }], assigned.seq);
+  },
+
+  /** Replace one rule's definition, keeping its id and place (`enabled` stays as it was unless the new rule says). */
+  "rule/replace"(state, command) {
+    const { id, rule } = command;
+    const at = findRule(state, id);
+    if (at === -1) return rejected(state, command, "unknown-rule");
+    if (!validRule(rule) || (rule.id !== undefined && rule.id !== id)) return rejected(state, command, "invalid-rule");
+    const old = state.config.rules[at];
+    const { enabled = old.enabled !== false, ...rest } = rule;
+    const [replaced] = assignRuleIds(state, [{ ...rest, enabled, id }]).rules;
+    return setRules(state, state.config.rules.map((r, i) => (i === at ? replaced : r)), [{ type: "rule/replaced", id, index: at }]);
+  },
+
+  "rule/remove"(state, command) {
+    const at = findRule(state, command.id);
+    if (at === -1) return rejected(state, command, "unknown-rule");
+    return setRules(state, state.config.rules.filter((_, i) => i !== at), [{ type: "rule/removed", id: command.id, index: at }]);
+  },
+
+  "rule/enable"(state, command) {
+    return toggleRule(state, command, true);
+  },
+  "rule/disable"(state, command) {
+    return toggleRule(state, command, false);
+  },
+  "rule/toggle"(state, command) {
+    const at = findRule(state, command.id);
+    if (at === -1) return rejected(state, command, "unknown-rule");
+    return toggleRule(state, command, state.config.rules[at].enabled === false);
+  },
+
+  /** Move a rule to another place in the list (`{ id, index }`, the index it ends up at). */
+  "rule/move"(state, command) {
+    const { id, index } = command;
+    const at = findRule(state, id);
+    if (at === -1) return rejected(state, command, "unknown-rule");
+    const list = state.config.rules;
+    if (!(Number.isInteger(index) && index >= 0 && index < list.length)) return rejected(state, command, "invalid-index");
+    if (index === at) return result(state);
+    const rest = list.filter((_, i) => i !== at);
+    return setRules(state, [...rest.slice(0, index), list[at], ...rest.slice(index)], [{ type: "rule/moved", id, index, previous: at }]);
   },
 
   /**
@@ -1384,12 +1486,19 @@ export const update = (state, command, extensions, options) => {
     try {
       const out = handler(state, command);
       if (out === null || typeof out !== "object" || out.state === null || typeof out.state !== "object") throw new TypeError("handler result");
-      return finish(state, command, out, options);
+      return finish(state, command, policed(state, out), options);
     } catch {
       return reject(state, command, "handler-threw", options);
     }
   }
-  return finish(state, command, handlers[command.type](state, command), options);
+  return finish(state, command, policed(state, handlers[command.type](state, command)), options);
+};
+
+/** After an accepted command, keep continuous rule policies in step (a no-op unless some exist or the rules changed). */
+const policed = (before, out) => {
+  if (out.state === before || out.events?.some((event) => event.type === "command/rejected")) return out;
+  const policy = reconcilePolicies(before, out.state);
+  return policy ? { ...out, state: policy.state, events: [...(out.events ?? []), ...policy.events], effects: [...(out.effects ?? []), RENDER] } : out;
 };
 
 /** `update` returning only the next state. */

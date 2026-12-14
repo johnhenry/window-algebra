@@ -52,7 +52,7 @@ const sync = attachSync({ wm, channel: "my-app" });
 | `onError(error)` | A snapshot that could not be posted (for example state holding something uncloneable) or applied. The local change still happened. |
 | `lifecycle` | Where `pagehide` and `pageshow` fire; default `globalThis` when it is an event target (a window). A tab that is closed or navigated away announces `bye` on `pagehide`, so its peers stop counting it without anyone calling `detach()`; a `pageshow` that restores the page from the back/forward cache announces it again (`hello`). The channel stays open in between. Pass `false` to do this yourself. |
 
-Returns `{ id, clock, peers(), flush(), detach() }`: `peers()` lists the tab ids heard from since attach (and not yet `bye`); `flush()` sends a pending gesture snapshot now; `detach()` flushes, announces `bye`, stops listening (including the `lifecycle` events) and closes a channel it created.
+Returns `{ id, clock, peers(), flush(), dispose(), detach() }` (`dispose()`, `detach()` and `using` are one idempotent release, see [Disposal](./browser.md#disposal)): `peers()` lists the tab ids heard from since attach (and not yet `bye`); `flush()` sends a pending gesture snapshot now; `detach()` flushes, announces `bye`, stops listening (including the `lifecycle` events) and closes a channel it created.
 
 `toSnapshot(state)` and `fromSnapshot(snapshot, localState)` are the (pure) wire transforms: popped-out windows become `minimized`, and a function layout spec (which cannot be cloned) becomes `null` and is restored from the receiving tab's own state, or `{ type: "columns" }` if it has none.
 

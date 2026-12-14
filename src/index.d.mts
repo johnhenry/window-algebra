@@ -27,6 +27,10 @@ import type {
   Rect,
   Role,
   Rule,
+  RuleLifetime,
+  ContinuousField,
+  RuleView,
+  GovernedField,
   Size,
   State,
   Status,
@@ -38,12 +42,14 @@ import type {
 import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand } from "./types/commands.mjs";
 import type { Effect, Event, ManagerEvent, UpdateEvent } from "./types/events.mjs";
 import type { PresentationContext, RenderNode } from "./types/render.mjs";
+import type { Disposer } from "./types/lifecycle.mjs";
 
 export * from "./types/state.mjs";
 export * from "./types/commands.mjs";
 export * from "./types/events.mjs";
 export * from "./types/tree.mjs";
 export * from "./types/render.mjs";
+export * from "./types/lifecycle.mjs";
 
 // ------------------------------------------------------------------ algebra, transforms, layouts, css
 export * from "./algebra/nodes.mjs";
@@ -387,7 +393,7 @@ export function reduce<E extends Extensions, const C extends CustomCommand>(stat
 export function replay(state: State, commands: ReadonlyArray<Command>, extensions?: LooseHandlers): State;
 export function replay<const C extends { type: string }>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: HandlerMap<C>): State;
 export function replay<E extends Extensions, const C extends CustomCommand>(state: State, commands: ReadonlyArray<Command | (C & CustomOnly<C>)>, extensions: string extends keyof E ? E : never): State;
-/** The 58 built-in command types, in the order the docs follow. */
+/** The 66 built-in command types, in the order the docs follow. */
 export const COMMANDS: readonly CommandType[];
 
 // ------------------------------------------------------------------ derive
@@ -499,8 +505,25 @@ export function directionOf(state: State): Direction;
 export function isRtl(state: State): boolean;
 /** What bounds floating windows (`"stage"` when `config.bounds` is missing). */
 export function boundsOf(state: State): Bounds;
+/** Indices of every rule whose `match` accepts the window (enabled or not), in list order. */
 export function matchRules(state: State, win: Partial<WindowRecord> & { id: string }): number[];
+/** Indices of the rules that would act on the window: enabled and matching, in application order (lowest priority first); `lifetime` narrows. */
+export function effectiveRules(state: State, win: Partial<WindowRecord> & { id: string }, options?: { lifetime?: RuleLifetime }): number[];
+/** Every rule as a view with its defaults spelled out. */
+export function listRules(state: State): RuleView[];
+/** The index of the rule with this id, or -1. */
+export function findRule(state: State, id: string): number;
 export function validRules(rules: unknown): rules is Rule[];
+export function validRule(rule: unknown): rule is Rule;
+export const CONTINUOUS_FIELDS: readonly ContinuousField[];
+export const LIFETIMES: readonly RuleLifetime[];
+/** Which rules touch a window, kept apart: `matching` (all that match), `effective` (enabled, in application order) and `governed` (continuous policies in force). */
+export type RulesFor =
+  | { ok: true; id: string; matching: RuleView[]; effective: RuleView[]; governed: Partial<Record<ContinuousField, GovernedField>> }
+  | { ok: false; outcome: "rejected"; reason: "unknown-window" | "foreign-reference"; category: FailureCategory };
+export function rulesFor(state: State, id: string): RulesFor;
+/** The continuous policies in force on a window record. */
+export function governedFields(win: WindowRecord): Partial<Record<ContinuousField, GovernedField>>;
 export const MATCH_FIELDS: readonly string[];
 export const SET_FIELDS: readonly string[];
 
@@ -643,6 +666,95 @@ export interface TravelOptions<C extends { type: string } = never> {
   where?: StepFilter<C>;
 }
 
+/** What a delivery says besides the value: the notification that caused it. `initial` is true for the delivery `{ initial: true }` makes at once. */
+export interface ObserveInfo<C extends { type: string } = Command> {
+  state: State;
+  events: Event[];
+  command: C | TransactionCommand<C> | null;
+  initial: boolean;
+}
+/** A live observation: a `Disposer` (`dispose()`, `using`) with control over a coalesced delivery. */
+export interface Observation extends Disposer {
+  /** Deliver a pending coalesced notification now (only with `schedule`). */
+  flush(): void;
+  /** Drop a pending coalesced notification; the observation stays open. */
+  cancel(): void;
+  readonly pending: boolean;
+}
+export interface ObserveOptions {
+  /** Deliver the current value at once, before `observe` returns (default: only later changes). */
+  initial?: boolean;
+  /**
+   * Coalesce: notify through this scheduler (a `createFrameScheduler()`, say). The listener then gets the last value,
+   * once per task, with the events and last command since it last ran; nothing when the selection came back to what it
+   * last delivered. Without it delivery is synchronous.
+   */
+  schedule?: Scheduler;
+}
+/** How a selection is compared: `"is"` (`Object.is`), `"shallow"` (own keys, `Object.is` each), `"deep"` (structural), or your own function. */
+export type EqualityPolicy<T> = "is" | "shallow" | "deep" | ((a: T, b: T) => boolean);
+export interface WatchOptions<T> extends ObserveOptions {
+  /** Default: `"is"` for a selector, `"deep"` for a window record. */
+  equals?: EqualityPolicy<T>;
+  /** Where a throwing selector goes. Default: rethrown asynchronously. The observation stays open and the value counts as unchanged. */
+  onError?: (error: unknown) => void;
+}
+/**
+ * What `observeWindow` delivers. `kind` is `"initial"` (the first delivery), `"added"` (the id now has a window),
+ * `"removed"` (it no longer does) or `"changed"`. A target that never changed delivers nothing, and one that is missing
+ * is `exists: false`: the two are never confused. Identity is the id, so a close followed by a re-create is `removed` then `added`.
+ */
+export interface WindowChange {
+  id: string;
+  exists: boolean;
+  window: WindowRecord | undefined;
+  previous: WindowRecord | undefined;
+  kind: "initial" | "added" | "removed" | "changed";
+  /** `true` on a `"changed"` delivery when the id was closed and created again in the same step: a different window with the same id. */
+  reused?: true;
+}
+declare const ruleHandleBrand: unique symbol;
+/**
+ * A stable, manager-owned handle to a rule id (`wm.rule("rule-1")`, or the `handle` `addRule` returns). The same
+ * object every time; an identity, not a record: it survives edits, undo/redo and `load`, goes stale when the rule is
+ * removed (operations are then rejected `unknown-rule`) and names the rule again if one is added with that id.
+ */
+export interface RuleHandle {
+  readonly [ruleHandleBrand]: true;
+  readonly id: string;
+  readonly exists: boolean;
+  /** The rule's current definition, or `undefined` while there is none. */
+  readonly rule: RuleView | undefined;
+  enable(): UpdateResult;
+  disable(): UpdateResult;
+  toggle(): UpdateResult;
+  remove(): UpdateResult;
+  replace(rule: Rule): UpdateResult;
+  move(index: number): UpdateResult;
+  toJSON(): string;
+  toString(): string;
+}
+/** What the manager's rule methods accept: a rule id or a handle from the same manager. */
+export type RuleTarget = string | RuleHandle;
+/** `addRule`'s result: on success it also carries the new rule's `id` and `handle`. */
+export type AddRuleResult = (Succeeded & { id: string; handle: RuleHandle }) | Rejected;
+/** What `clone` lets you replace: the state, the live pieces (given afresh, never copied) and the plain settings. */
+export interface CloneOverrides {
+  state?: State;
+  renderer?: Renderer;
+  renderers?: Record<string, Renderer>;
+  schedule?: Scheduler;
+  history?: boolean | number | { limit?: number; ignore?: ReadonlyArray<string | ((command: any) => boolean)> };
+  layouts?: LayoutRegistry;
+  modifiers?: ModifierRegistry;
+  drops?: DropRegistry;
+  catalog?: Record<string, { title: string }>;
+}
+/** The `reset` modes: keep the undo history (the reset is one step) or clear it. */
+export interface ResetOptions {
+  history?: "keep" | "clear";
+}
+
 export interface WindowManagerOptions<C extends { type: string } = never> {
   /** The initial state (default `createState()`). */
   state?: State;
@@ -709,7 +821,8 @@ export interface TransactionOptions extends ResultOptions {
 export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;
 /** What a staged manager does not offer: history, subscriptions, rendering and nested runs. */
 export type StagedUnavailable =
-  | "subscribe" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
+  | "subscribe" | "observe" | "observeWindow" | "observeSelector" | "subscribeWindow" | "subscribeSelector"
+  | "dispose" | "closed" | "own" | "rule" | "snapshot" | "restoreState" | "reset" | "clone" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
   | "transaction" | "batch" | "simulate" | "dispatch" | "render" | "setRenderer" | "measure" | "measureOutput" | "rect" | "present"
   | "log" | "origin" | "drops" | "extensions";
 /**
@@ -749,7 +862,22 @@ export interface WindowManager<C extends { type: string } = never> {
   readonly redoLabel: string | null;
   readonly drops: DropRegistry;
   readonly extensions: Extensions | undefined;
+  /** `listener(state, events, command)` after every dispatch, undo, redo and load. Returns an idempotent unsubscribe function. */
   subscribe(listener: Listener<Command | C>): () => void;
+  /** `subscribe` as a disposable (`dispose()`, `using`). The listener keeps the full-state signature. */
+  observe(listener: Listener<Command | C>, options?: ObserveOptions): Observation;
+  /** One window, by id or reference: delivers when its record changes (and not for anything else, focus included). */
+  observeWindow(target: WindowTarget, listener: (change: WindowChange, info: ObserveInfo<Command | C>) => void, options?: WatchOptions<WindowRecord | undefined>): Observation;
+  subscribeWindow(target: WindowTarget, listener: (change: WindowChange, info: ObserveInfo<Command | C>) => void, options?: WatchOptions<WindowRecord | undefined>): () => void;
+  /** A typed selection of state: `listener(value, previous, info)` when `selector(state)` changes by `equals`. `previous` is `undefined` for the `initial` delivery. */
+  observeSelector<T>(selector: (state: State) => T, listener: (value: T, previous: T | undefined, info: ObserveInfo<Command | C>) => void, options?: WatchOptions<T>): Observation;
+  subscribeSelector<T>(selector: (state: State) => T, listener: (value: T, previous: T | undefined, info: ObserveInfo<Command | C>) => void, options?: WatchOptions<T>): () => void;
+  /** Stop for good (idempotent): cancels pending commits, closes every observation, releases what `own` took (last in, first out). Commands are rejected `disposed` afterwards; reads and `simulate` still work. */
+  dispose(): void;
+  [Symbol.dispose](): void;
+  readonly closed: boolean;
+  /** Hand a resource over to be released by `dispose()`: a function, or an object with `dispose()`, `detach()` or `destroy()`. Returns it. */
+  own<T extends (() => void) | { dispose?(): void; detach?(): void; destroy?(): void } | Disposable>(resource: T): T;
   /** Derived tree and compiled render tree for a state (default: the current one) and output. */
   present(state?: State, options?: { output?: string }): { tree: LayoutNode; render: RenderNode };
   render(command?: Command | C): void;
@@ -804,6 +932,8 @@ export interface WindowManager<C extends { type: string } = never> {
   moveBefore(id?: WindowTarget, target?: WindowTarget): UpdateResult;
   moveAfter(id?: WindowTarget, target?: WindowTarget): UpdateResult;
   setDraggable(id: WindowTarget, draggable?: boolean): UpdateResult;
+  /** Hand a continuous-rule field (`"draggable"` or `"constraints"`) a user's edit has been holding back to the rules. */
+  clearOverride(id: WindowTarget, field: "draggable" | "constraints"): UpdateResult;
   setUrgent(id: WindowTarget, urgent?: boolean): UpdateResult;
   moveToWorkspace(id: WindowTarget, workspace: string): UpdateResult;
   toScratchpad(id: WindowTarget, rest?: Partial<Command>): UpdateResult;
@@ -821,6 +951,21 @@ export interface WindowManager<C extends { type: string } = never> {
   resizeSplit(path: string, change?: { delta?: number } | { weights?: number[] }, options?: { workspace?: string; index?: number }): UpdateResult;
   toggleLayout(a?: LayoutSpec, b?: LayoutSpec, workspace?: string): UpdateResult;
   setRules(rules: Rule[]): UpdateResult;
+  /** Every rule as a view, in list order. */
+  readonly rules: readonly RuleView[];
+  /** The handle for a rule id (the same object every time). Throws `TypeError` for an empty id or another manager's handle. */
+  rule(target: RuleTarget): RuleHandle;
+  /** Add a rule (`index`: where it ends up). On success the result has the new `id` and `handle`. */
+  addRule(rule: Rule, options?: { index?: number }): AddRuleResult;
+  /** Replace a rule's definition, keeping its id and place (`enabled` stays unless the new rule says). */
+  replaceRule(target: RuleTarget, rule: Rule): UpdateResult;
+  removeRule(target: RuleTarget): UpdateResult;
+  enableRule(target: RuleTarget): UpdateResult;
+  disableRule(target: RuleTarget): UpdateResult;
+  toggleRule(target: RuleTarget): UpdateResult;
+  moveRule(target: RuleTarget, index: number): UpdateResult;
+  /** Which rules touch a window: the ones that match, the ones in effect (in order) and the continuous policies in force. */
+  rulesFor(target: WindowTarget): RulesFor;
 
   /** Step back through history (needs the `history` option); returns the new state. */
   undo(options?: TravelOptions<C>): State;
@@ -835,6 +980,14 @@ export interface WindowManager<C extends { type: string } = never> {
   serialize(): string;
   /** Replace the state (a state object or JSON), migrated first. Returns the loaded state, or `null` after a `state/load-rejected` event. */
   load(state: State | string): State | null;
+  /** The portable state as plain data (what `serialize()` holds, parsed). Never renderers, surfaces, subscriptions or input. */
+  snapshot(): State;
+  /** `load` with the standard result: `applied`, or a rejection (`invalid-json`, `invalid-state`, `future-version`, `no-migration-path`) that leaves the manager untouched. Starts a new `origin`. */
+  restoreState(state: State | string): Succeeded | Rejected;
+  /** Back to `origin` (one undo step, or with `{ history: "clear" }` the history and log are forgotten too). `unchanged` when already there. */
+  reset(options?: ResetOptions): Succeeded | Rejected;
+  /** A new, independent manager over the current state and the same configuration, with no renderer, scheduler, callbacks, subscriptions, log or history. `overrides` takes any option. */
+  clone(overrides?: CloneOverrides): WindowManager<C>;
 }
 
 /**

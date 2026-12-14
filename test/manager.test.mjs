@@ -166,7 +166,7 @@ describe("createWindowManager facade", () => {
   test("setRules dispatches rules/set and window/create matches them", () => {
     const wm = createWindowManager();
     wm.setRules([{ match: { idPrefix: "term-" }, set: { layer: "top" } }]);
-    assert.deepEqual(wm.state.config.rules, [{ match: { idPrefix: "term-" }, set: { layer: "top" } }]);
+    assert.deepEqual(wm.state.config.rules, [{ id: "rule-1", match: { idPrefix: "term-" }, set: { layer: "top" } }]);
     wm.create({ id: "term-1" });
     assert.equal(wm.state.windows["term-1"].layer, "top");
   });
