@@ -1096,7 +1096,7 @@ export const createWindowManager = ({
      */
     clone(overrides = {}) {
       guard("clone");
-      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, drops, history: historyOption, catalog, state: getState(), ...overrides });
+      return createWindowManager({ layouts, modifiers, extensions: extraHandlers, policies, drops, history: historyOption, catalog, state: getState(), ...overrides });
     },
 
     /** Serialize the logical state (the WM topology is just data). */

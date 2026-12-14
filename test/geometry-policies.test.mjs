@@ -494,3 +494,41 @@ describe("the core stays independent of any solver", () => {
     assert.deepEqual(pkg.dependencies ?? {}, {});
   });
 });
+
+describe("composition with continuous rule policies (#27)", () => {
+  const mk = () => {
+    const wm = createWindowManager({ history: true, policies: [grid(20), bounds()] });
+    wm.addRule({ match: { app: "x" }, set: { constraints: { minWidth: 200 } }, lifetime: "continuous" });
+    wm.create({ id: "w", app: "x", mode: "floating", placement: { x: 0, y: 0, width: 300, height: 100 } });
+    return wm;
+  };
+
+  test("a rule-applied size limit still clamps what the pipeline proposes, and the clamp is an adjusted edit", () => {
+    const wm = mk();
+    const out = wm.resize("w", { width: 61 });
+    assert.equal(wm.getState().windows.w.placement.width, 200);
+    assert.deepEqual(out.edits.map((e) => [e.path, e.requested, e.accepted]), [["w.width", 61, 200]]);
+    assert.equal(out.outcome, "adjusted");
+  });
+
+  test("requirements are checked against what is stored, after the size limits", () => {
+    const wm = createWindowManager({
+      policies: [{ name: "narrow", kind: "requirement", check: (r) => r.width <= 150 }],
+    });
+    wm.addRule({ match: { app: "x" }, set: { constraints: { minWidth: 200 } }, lifetime: "continuous" });
+    wm.create({ id: "w", app: "x", mode: "floating", placement: { x: 0, y: 0, width: 100, height: 100 } });
+    const out = wm.resize("w", { width: 120 });
+    assert.deepEqual([out.ok, out.reason, out.detail.policy], [false, "policy-violation", "narrow"]);
+    assert.equal(wm.getState().windows.w.placement.width, 200, "the rule's own clamp stands; the refused edit changed nothing");
+  });
+
+  test("a user's override of the rule's constraints is respected by the pipeline, until it is released", () => {
+    const wm = mk();
+    wm.dispatch({ type: "window/set-constraints", id: "w", constraints: { minWidth: 50 } });
+    assert.deepEqual(wm.getState().windows.w.policy.constraints, { overridden: true });
+    wm.resize("w", { width: 61 });
+    assert.equal(wm.getState().windows.w.placement.width, 60, "the user's limit (50) applies, not the rule's (200); the grid made it 60");
+    wm.clearOverride("w", "constraints");
+    assert.equal(wm.getState().windows.w.constraints.minWidth, 200);
+  });
+});

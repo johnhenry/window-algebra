@@ -106,7 +106,7 @@ const pick = (source, fields) => {
 
 const kindOf = (command, intent) => (intent.kind === "snap" ? "snap" : command.type === "window/detach" ? "detach" : command.type === "window/move" ? "move" : "resize");
 
-const sameValues = (a, b) => FIELDS.every((field) => Object.is(a[field], b[field]));
+const sameFinite = (a, b) => FIELDS.every((field) => !finite(b[field]) || Object.is(a[field], b[field]));
 
 /**
  * Read a policy's answer as a partial rect restricted to the `editable` fields. Unknown keys and invalid numbers
@@ -137,6 +137,26 @@ const call = (policy, hook, ...args) => {
 
 const frozen = (rect) => Object.freeze({ ...rect });
 
+/** Run every requirement's check on `current`; throws the `PolicyFault` of the first that fails. */
+const verify = (current, ctx, requirements, editable) => {
+  const repairs = requirements.filter((policy) => policy.constrain);
+  for (const policy of requirements) {
+    let verdict;
+    if (policy.check) {
+      verdict = call(policy, "check", frozen(current), ctx);
+    } else {
+      // A requirement with only `constrain` holds when its own repair leaves the rect alone.
+      const repaired = readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable);
+      verdict = FIELDS.every((field) => repaired[field] === undefined || Object.is(repaired[field], current[field]));
+    }
+    const ok = verdict === true || verdict?.ok === true;
+    if (ok) continue;
+    const detail = { policy: policy.name, ...(isObject(verdict?.detail) ? verdict.detail : {}) };
+    if (policy.constrain) throw new PolicyFault("incompatible-requirements", "conflict", { ...detail, policies: [policy.name, ...repairs.map((p) => p.name).filter((n) => n !== policy.name)] });
+    throw new PolicyFault(typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : "policy-violation", "conflict", detail);
+  }
+};
+
 /**
  * Repair `rect` with the requirements' `constrain` hooks until they agree, then run every `check` on the result.
  * Returns the final rect and which requirement last changed each field. Throws a `PolicyFault` for requirements
@@ -164,21 +184,7 @@ const settle = (rect, ctx, requirements, editable) => {
     if (moved.length === 0) break;
   }
   if (moved.length > 0) throw new PolicyFault("incompatible-requirements", "conflict", { policies: moved, reason: "the requirements keep changing each other's result" });
-  for (const policy of requirements) {
-    let verdict;
-    if (policy.check) {
-      verdict = call(policy, "check", frozen(current), ctx);
-    } else {
-      // A requirement with only `constrain` holds when its own repair leaves the rect alone.
-      const repaired = readAnswer(policy, call(policy, "constrain", frozen(current), ctx), editable);
-      verdict = FIELDS.every((field) => repaired[field] === undefined || Object.is(repaired[field], current[field]));
-    }
-    const ok = verdict === true || verdict?.ok === true;
-    if (ok) continue;
-    const detail = { policy: policy.name, ...(isObject(verdict?.detail) ? verdict.detail : {}) };
-    if (policy.constrain) throw new PolicyFault("incompatible-requirements", "conflict", { ...detail, policies: [policy.name, ...repairs.map((p) => p.name).filter((n) => n !== policy.name)] });
-    throw new PolicyFault(typeof verdict?.reason === "string" && verdict.reason ? verdict.reason : "policy-violation", "conflict", detail);
-  }
+  verify(current, ctx, requirements, editable);
   return { rect: current, changedBy };
 };
 
@@ -335,6 +341,10 @@ export const createGeometryPipeline = (given, { extensions: inner } = {}) => {
       next = first.state;
       events.push(...first.events);
       effects.push(...first.effects);
+      // The command handler may still change the geometry (a window's size limits, rule-applied or its own): the
+      // requirements hold for what was actually stored, not only for what was proposed.
+      const stored = pick(next.windows[win.id].placement, FIELDS);
+      if (!sameFinite(stored, final)) verify({ ...final, ...stored }, Object.freeze({ ...ctx, stored: true }), active.filter((p) => p.kind === "requirement"), open);
       for (const field of sent) edits.push(edit(win.id, field, field in requested ? requested[field] : current[field], next.windows[win.id].placement[field]));
       for (const item of extra) {
         const changed = FIELDS.filter((field) => finite(item.final[field]) && !Object.is(item.final[field], item.current[field]));

@@ -31,6 +31,32 @@ export interface CommandMeta {
   history?: boolean;
 }
 
+/** The phases of a floating gesture. They are a field of the geometry commands, never commands of their own. */
+export type GesturePhase = "start" | "update" | "commit" | "cancel";
+/** `snap` is a zone or magnet commit: a resize that a snap path proposed. */
+export type GestureKind = "move" | "resize" | "snap";
+export type GestureSource = "mouse" | "touch" | "pen" | "keyboard" | "programmatic";
+/** The grabbed edge or corner of a resize, as a physical compass point on screen. */
+type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+/**
+ * Why a floating window is changing shape: carried on `window/move` and `window/resize` by the adapters (and by any
+ * host), read by geometry handlers and policies. A command without one is a single programmatic step.
+ */
+export interface GestureIntent {
+  /** Stable for the whole gesture; the same as the commands' `gesture` token for a pointer gesture. */
+  id?: string;
+  kind: GestureKind;
+  phase: GesturePhase;
+  /** The edge or corner a resize grabbed (physical). */
+  edge?: ResizeEdge;
+  /** The sides `edge` is on in the writing direction (the physical east edge is the inline-start one under `rtl`). */
+  logical?: { inline?: "start" | "end"; block?: "start" | "end" };
+  /** The placement the window had when the gesture began, as stored (unmirrored; `x` is from the inline-start edge). */
+  origin?: Record<string, unknown>;
+  source?: GestureSource;
+  direction?: "ltr" | "rtl";
+}
+
 // ------------------------------------------------------------------ windows: lifecycle and focus
 
 export interface WindowCreate extends CommandMeta {
@@ -102,6 +128,10 @@ export interface WindowSetLayer extends CommandMeta {
 export interface WindowMove extends CommandMeta {
   type: "window/move";
   id: string;
+  /** Gesture intent (see `GestureIntent`); geometry policies and handlers read it. */
+  intent?: GestureIntent;
+  /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
+  bypass?: boolean | string[];
   /** Pixels or `"center"`. Under `rtl` `x` is measured from the right edge. */
   x?: number | "center";
   y?: number | "center";
@@ -109,6 +139,10 @@ export interface WindowMove extends CommandMeta {
 export interface WindowResize extends CommandMeta {
   type: "window/resize";
   id: string;
+  /** Gesture intent (see `GestureIntent`); geometry policies and handlers read it. */
+  intent?: GestureIntent;
+  /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
+  bypass?: boolean | string[];
   width?: number;
   height?: number;
   x?: number | "center";
@@ -122,6 +156,10 @@ export interface WindowSetMode extends CommandMeta {
 export interface WindowDetach extends CommandMeta {
   type: "window/detach";
   id: string;
+  /** Gesture intent (see `GestureIntent`); geometry policies and handlers read it. */
+  intent?: GestureIntent;
+  /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
+  bypass?: boolean | string[];
   x?: number | "center";
   y?: number | "center";
   width?: number;

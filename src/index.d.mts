@@ -39,7 +39,7 @@ import type {
   WorkspaceInput,
   WorkspaceRecord,
 } from "./types/state.mjs";
-import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand } from "./types/commands.mjs";
+import type { Command, CommandMeta, CommandOf, CommandType, CustomCommand, GestureIntent, GesturePhase, GestureKind, GestureSource } from "./types/commands.mjs";
 import type { Effect, Event, ManagerEvent, UpdateEvent } from "./types/events.mjs";
 import type { PresentationContext, RenderNode } from "./types/render.mjs";
 import type { Disposer } from "./types/lifecycle.mjs";
@@ -277,6 +277,22 @@ export interface ResultOptions {
   /** Attach `change`. Costs a state snapshot and diff, so it is off by default; keep it out of drag loops. */
   context?: boolean;
 }
+/** Which geometry policies shaped a floating geometry command (see `createGeometryPipeline`). */
+export interface PolicyReport {
+  /** `move`, `resize`, `snap` or `detach`; absent when the pipeline stood aside (`bypassed` says why). */
+  kind?: "move" | "resize" | "snap" | "detach";
+  phase?: "start" | "update" | "commit" | "cancel";
+  /** Policies that took part: a preference's `fields` are the ones whose winning value survived, a requirement's the ones it changed. */
+  effective: { name: string; kind: PolicyKind; weight?: number; fields: string[] }[];
+  /** Policies that did not shape the result, and why. */
+  suppressed: { name: string; kind: PolicyKind; reason: "bypassed" | "not-applicable" | "outweighed" | "overridden" | "tiled" | "cancel" | "invalid-intent" | "invalid-geometry" | "not-floating"; by?: string; fields?: string[] }[];
+  /** Set when no policy was consulted: the window is tiled, or the phase is `cancel`. */
+  bypassed?: "tiled" | "cancel" | "invalid-intent" | "invalid-geometry" | "not-floating";
+  /** Requirements a `bypass` named; they cannot be skipped. */
+  refusedBypass?: string[];
+  /** Other windows edited atomically with this one. */
+  companions?: string[];
+}
 /** An accepted command (`ok: true`). */
 export interface Succeeded {
   ok: true;
@@ -288,6 +304,8 @@ export interface Succeeded {
   /** Requested versus accepted values (geometry commands; empty otherwise). */
   edits: EditEffect[];
   change?: ChangeSummary;
+  /** Present for a floating geometry command when the manager has `policies`. */
+  policies?: PolicyReport;
 }
 /** A refused command (`ok: false`): the state is the one passed in, there are no effects, and `events` holds the `command/rejected` event. */
 export interface Rejected {
@@ -302,13 +320,14 @@ export interface Rejected {
   message?: string;
   detail?: unknown;
   change?: ChangeSummary;
+  policies?: PolicyReport;
 }
 export type UpdateResult = Succeeded | Rejected;
 
 /** What one command of a batch or transaction did. */
 export type BatchStep<C extends { type: string } = Command> = { index: number; command: C } & (
-  | { ok: true; outcome: EditOutcome; edits: EditEffect[] }
-  | { ok: false; outcome: "rejected"; reason: string; category: FailureCategory }
+  | { ok: true; outcome: EditOutcome; edits: EditEffect[]; policies?: PolicyReport }
+  | { ok: false; outcome: "rejected"; reason: string; category: FailureCategory; detail?: unknown; policies?: PolicyReport }
 );
 /** The command that failed a batch or transaction. */
 export interface BatchFailure<C extends { type: string } = Command> {
@@ -766,6 +785,11 @@ export interface WindowManagerOptions<C extends { type: string } = never> {
    * `createWindowManager<C>` each custom type in `C` needs a handler whose `command` is narrowed to its payload.
    */
   extensions?: HandlerMap<C>;
+  /**
+   * Ordered geometry policies every floating `window/move`, `window/resize` and `window/detach` passes through
+   * (preferences and requirements; see `createGeometryPipeline`). They wrap `extensions` rather than replace them.
+   */
+  policies?: ReadonlyArray<GeometryPolicy>;
   drops?: DropRegistry;
   /** Renders the focused output. */
   renderer?: Renderer;
@@ -817,6 +841,78 @@ export interface TransactionOptions extends ResultOptions {
   /** The undo and redo label of the step (1 to 128 characters). */
   name?: string;
 }
+// ------------------------------------------------------------------ geometry policies and gesture intent
+
+export type PolicyKind = "preference" | "requirement";
+/** The numeric fields of a floating window's proposed geometry. Fields that are not numbers (`"center"`) are absent. */
+export type ProposedRect = Partial<Rect>;
+/** What a policy is told about the proposal. */
+export interface PolicyContext {
+  state: State;
+  /** The window being edited (or, for a companion, the companion). */
+  id: string;
+  window: WindowRecord;
+  kind: "move" | "resize" | "snap" | "detach";
+  /** The command's intent, or a programmatic `commit` when it carried none. */
+  intent: GestureIntent | { kind: "move" | "resize"; phase: "commit"; source: "programmatic"; implicit: true };
+  command: Command;
+  /** The numeric placement before the command. */
+  current: Readonly<ProposedRect>;
+  /** The proposal before any policy. */
+  requested: Readonly<ProposedRect>;
+  /** Set when the policy is validating a companion edit; `of` is the primary window. */
+  companion?: { of: string };
+  /** Set when a requirement is re-checked on what the command handler stored (after size limits). */
+  stored?: true;
+}
+export type CheckVerdict = boolean | { ok: boolean; reason?: string; detail?: Record<string, unknown> };
+export interface PreferencePolicy {
+  name: string;
+  kind?: "preference";
+  /** Default 1; a heavier preference wins a field, a tie goes to the policy listed first. */
+  weight?: number;
+  /** Where the window would like to be: the fields it wants changed, or nothing. */
+  prefer(rect: Readonly<ProposedRect>, ctx: PolicyContext): ProposedRect | null | undefined | void;
+  companions?(rect: Readonly<ProposedRect>, ctx: PolicyContext): Record<string, ProposedRect> | null | undefined | void;
+  applies?(ctx: PolicyContext): boolean;
+}
+export interface RequirementPolicy {
+  name: string;
+  kind: "requirement";
+  /** Repair a proposal to the nearest rect that satisfies the requirement. */
+  constrain?(rect: Readonly<ProposedRect>, ctx: PolicyContext): ProposedRect | null | undefined | void;
+  /** Must hold for the final geometry; defaults to "`constrain` leaves it alone". */
+  check?(rect: Readonly<ProposedRect>, ctx: PolicyContext): CheckVerdict;
+  companions?(rect: Readonly<ProposedRect>, ctx: PolicyContext): Record<string, ProposedRect> | null | undefined | void;
+  applies?(ctx: PolicyContext): boolean;
+}
+export type GeometryPolicy = PreferencePolicy | RequirementPolicy;
+export interface PolicyDescription {
+  name: string;
+  kind: PolicyKind;
+  order: number;
+  weight?: number;
+  hooks: string[];
+}
+export interface GeometryPipeline {
+  readonly policies: ReadonlyArray<Readonly<GeometryPolicy> & { order: number }>;
+  /** Handlers for `window/move`, `window/resize` and `window/detach`: pass them as `extensions` to `update`, `batch`, `replay`. */
+  readonly extensions: LooseHandlers;
+  describe(): PolicyDescription[];
+}
+/** Build the pipeline. `options.extensions` are the handlers it wraps (a host's own geometry handlers). Throws `TypeError` for a malformed policy. */
+export function createGeometryPipeline(policies: ReadonlyArray<GeometryPolicy>, options?: { extensions?: Extensions }): GeometryPipeline;
+export function describePolicies(policies: ReadonlyArray<GeometryPolicy>): PolicyDescription[];
+export const POLICY_KINDS: readonly ["preference", "requirement"];
+export const PIPELINE_COMMANDS: readonly ["window/move", "window/resize", "window/detach"];
+export const GESTURE_PHASES: readonly GesturePhase[];
+export const GESTURE_KINDS: readonly GestureKind[];
+export const GESTURE_SOURCES: readonly GestureSource[];
+export const RESIZE_EDGES: readonly ResizeEdge[];
+export function validIntent(intent: unknown): intent is GestureIntent;
+export function createGestureIntent(options: { id?: string; kind: GestureKind; phase?: GesturePhase; edge?: ResizeEdge; origin?: object; source?: GestureSource; direction?: "ltr" | "rtl" }): GestureIntent;
+export function logicalSides(edge: ResizeEdge | undefined, direction?: "ltr" | "rtl"): { inline?: "start" | "end"; block?: "start" | "end" } | undefined;
+
 /** A callback result that is not a promise: an async callback is a type error (and a run-time `TypeError`). */
 export type SyncResult<R> = R extends PromiseLike<unknown> ? never : R;
 /** What a staged manager does not offer: history, subscriptions, rendering and nested runs. */
@@ -824,7 +920,7 @@ export type StagedUnavailable =
   | "subscribe" | "observe" | "observeWindow" | "observeSelector" | "subscribeWindow" | "subscribeSelector"
   | "dispose" | "closed" | "own" | "rule" | "snapshot" | "restoreState" | "reset" | "clone" | "undo" | "redo" | "canUndo" | "canRedo" | "canUndoWhere" | "canRedoWhere" | "undoLabel" | "redoLabel" | "load" | "serialize"
   | "transaction" | "batch" | "simulate" | "dispatch" | "render" | "setRenderer" | "measure" | "measureOutput" | "rect" | "present"
-  | "log" | "origin" | "drops" | "extensions";
+  | "log" | "origin" | "drops" | "extensions" | "policies";
 /**
  * The manager a `simulate(fn)`/`transaction(fn)` callback receives: the same command methods, applied to a staged state.
  * A rejected step is returned (it fails the run; the callback may carry on). It stops working when the callback returns.
@@ -862,6 +958,8 @@ export interface WindowManager<C extends { type: string } = never> {
   readonly redoLabel: string | null;
   readonly drops: DropRegistry;
   readonly extensions: Extensions | undefined;
+  /** The geometry policies in effect, as data (empty without the `policies` option). */
+  readonly policies: PolicyDescription[];
   /** `listener(state, events, command)` after every dispatch, undo, redo and load. Returns an idempotent unsubscribe function. */
   subscribe(listener: Listener<Command | C>): () => void;
   /** `subscribe` as a disposable (`dispose()`, `using`). The listener keeps the full-state signature. */

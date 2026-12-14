@@ -194,6 +194,8 @@ export const CHECKLIST = [
     ["positioner-gravity", "gravity: which way the popup grows from its attach point, independent of side"],
     ["resolved-geometry", "wm.rect / wm.placement: a window's numeric rectangle (measured or from its placement) or the explicit reason there is none"],
     ["geometry-edits", "wm.move / wm.resize / wm.edit take object patches; omitted fields are preserved and a mixed edit is one command"],
+    ["gesture-intent", "gesture intent on window/move and window/resize: original placement, grabbed edge or corner, stable id, start/update/commit/cancel phases, pointer/touch/keyboard/programmatic source"],
+    ["geometry-policies", "createWindowManager({ policies }): ordered geometry policies; weighted preferences, required restrictions, companions (atomic multi-window), dry runs, bypass, effective and suppressed policies in the result"],
   ]),
   ...items("Accessibility", [
     ["aria-window", "windows as labelled regions: role=group, aria-label = title"],
@@ -373,6 +375,7 @@ export const PAGES = [
       "window/toggle-floating", "size-hints", "tiled-aspect-ratio",
       "anchor-positioner-css", "anchor-positioner-fallback", "positionPopup", "positioner-flip", "positioner-slide",
       "positioner-resize", "positioner-gravity", "resolved-geometry", "geometry-edits",
+      "gesture-intent", "geometry-policies",
     ],
   },
   {
