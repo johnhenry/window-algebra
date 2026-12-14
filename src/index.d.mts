@@ -1325,7 +1325,7 @@ export interface WindowManager<C extends { type: string } = never> {
   setExtensionData(namespace: string, value: JSONValue, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
   /**
    * Record one undo step that changes nothing else (`history/checkpoint`), for a host that keeps its own undo action
-   * for it. `label` shows in `undoLabel`/`redoLabel` (a non-empty string; without it "Checkpoint").
+   * for it. `label` shows in `undoLabel`/`redoLabel` (non-blank, at most 128 characters; without it "Checkpoint").
    */
   checkpoint(label?: string, meta?: Pick<CommandMeta, "gesture" | "immediate" | "history">): UpdateResult;
   /** Drop a namespace's data. */

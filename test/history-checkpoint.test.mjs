@@ -213,3 +213,194 @@ describe("transactions and simulation", () => {
     assert.equal(wm.simulate({ type: "history/checkpoint" }).outcome, "applied");
   });
 });
+
+// ------------------------------------------------------------------ review round
+import { attachSync, attachPopouts, createDomRenderer, createSurfaceRegistry } from "../src/browser/index.mjs";
+import { immediateScheduler } from "../src/browser/scheduler.mjs";
+import { createBroadcastHub } from "./helpers/fake-broadcast.mjs";
+import { createFakeWindow, createFakeDocument } from "./helpers/fake-dom.mjs";
+
+const hostile = () => {
+  const nullProto = Object.create(null);
+  const throwing = { toString() { throw new Error("no strings"); } };
+  const poisoned = new Proxy({}, { get() { throw new Error("no reads"); } });
+  return [nullProto, throwing, poisoned, Symbol("s"), 7n, 5, "", "   ", "x".repeat(129), null, {}];
+};
+
+describe("label validation (a transaction name's rules)", () => {
+  test("hostile and malformed labels are rejections with a safe detail, never exceptions", () => {
+    for (const label of hostile()) {
+      const out = update(createState(), { type: "history/checkpoint", label });
+      assert.equal(out.ok, false);
+      assert.equal(out.reason, "invalid-label");
+      assert.equal(out.category, "invalid");
+      assert.equal(typeof out.detail.labelType, "string");
+      assert.doesNotThrow(() => JSON.stringify(out.detail));
+    }
+  });
+
+  test("through batch, dispatch, checkpoint() and a transaction", () => {
+    for (const label of hostile()) {
+      assert.equal(batch(createState(), [{ type: "history/checkpoint", label }]).reason, "invalid-label");
+      const wm = make();
+      assert.equal(wm.dispatch({ type: "history/checkpoint", label }).reason, "invalid-label");
+      assert.equal(wm.checkpoint(label).reason, "invalid-label");
+      const tx = wm.transaction((m) => {
+        m.checkpoint(label);
+      });
+      assert.equal(tx.ok, false);
+      assert.equal(tx.reason, "invalid-label");
+      assert.equal(wm.undoLabel, "Open window");
+    }
+  });
+
+  test("128 characters is fine, a label with spaces around text is fine", () => {
+    assert.equal(update(createState(), { type: "history/checkpoint", label: "x".repeat(128) }).outcome, "applied");
+    assert.equal(update(createState(), { type: "history/checkpoint", label: " a b " }).outcome, "applied");
+  });
+});
+
+describe("the forced state is private to the built-in handler", () => {
+  const same = (state) => ({ state: { ...state }, events: [], effects: [] });
+  test("an extension returning forced: true gets no step, in dispatch, batch and transaction", () => {
+    const extensions = { "host/ping": (state) => ({ ...same(state), forced: true }), "history/checkpoint": (state) => ({ ...same(state), forced: true }) };
+    for (const type of ["host/ping", "history/checkpoint"]) {
+      const wm = createWindowManager({ history: true, extensions });
+      wm.create({ id: "a" });
+      const steps = wm.log.length;
+      assert.equal(wm.dispatch({ type }).outcome, "unchanged", type);
+      assert.equal(wm.log.length, steps);
+      assert.equal(batch(wm.getState(), [{ type }], extensions).outcome, "unchanged", type);
+      const tx = wm.transaction((m) => {
+        m.dispatch({ type });
+      });
+      assert.equal(tx.outcome, "unchanged");
+      assert.equal(wm.log.length, steps);
+      assert.equal(wm.undoLabel, "Open window");
+    }
+  });
+
+  test("the built-in checkpoint in a batch is applied", () => {
+    assert.equal(batch(createState(), [{ type: "history/checkpoint", label: "a" }, { type: "history/checkpoint" }]).outcome, "applied");
+  });
+});
+
+describe("labels inside a gesture", () => {
+  test("a gesture of a checkpoint and a move is named by its commands in order", () => {
+    const wm = make();
+    wm.checkpoint("Drag note", { gesture: "g" });
+    wm.move("a", { x: 10 }, { gesture: "g" });
+    assert.equal(wm.undoLabel, "Drag note (+1 more)");
+    const other = make();
+    other.move("a", { x: 10 }, { gesture: "h" });
+    other.checkpoint("Drag note", { gesture: "h" });
+    assert.equal(other.undoLabel, "Move window (+1 more)");
+  });
+});
+
+describe("history interplay", () => {
+  test("a new checkpoint clears redo", () => {
+    const wm = make();
+    wm.checkpoint("one");
+    wm.undo();
+    assert.equal(wm.canRedo, true);
+    wm.checkpoint("two");
+    assert.equal(wm.canRedo, false);
+    assert.equal(wm.redoLabel, null);
+  });
+
+  test("undo({ where }) and canUndoWhere match a checkpoint's command", () => {
+    const wm = make();
+    wm.checkpoint("note");
+    wm.move("a", { x: 5 });
+    const isCheckpoint = (commands) => commands.some((c) => c.type === "history/checkpoint");
+    assert.equal(wm.canUndoWhere(isCheckpoint), true);
+    wm.undo({ where: isCheckpoint });
+    assert.equal(wm.canUndoWhere(isCheckpoint), false);
+    assert.equal(wm.getState().windows.a.placement.x, 0);
+    assert.equal(wm.canRedo, true);
+    replays(wm);
+  });
+
+  test("a checkpoint with another window's work while a session is open: the session stays one step", () => {
+    const wm = make();
+    const s = wm.beginEdit("a", { label: "Nudge" });
+    s.update({ dx: 10, dy: 0 });
+    wm.checkpoint("note");
+    assert.equal(s.commit().ok, true);
+    replays(wm);
+    assert.equal(wm.undoLabel, "Nudge");
+    wm.undo();
+    assert.equal(wm.undoLabel, "note");
+    assert.equal(wm.getState().windows.a.placement.x, 0);
+    wm.undo();
+    assert.equal(wm.undoLabel, "Open window");
+  });
+
+  test("a cancelled session leaves the checkpoint as the only step", () => {
+    const wm = make();
+    const s = wm.beginEdit("a", { label: "Nudge" });
+    s.update({ dx: 10, dy: 0 });
+    wm.checkpoint("note");
+    s.cancel();
+    replays(wm);
+    assert.equal(wm.undoLabel, "note");
+    assert.equal(wm.getState().windows.a.placement.x, 0);
+    wm.undo();
+    assert.equal(wm.undoLabel, "Open window");
+  });
+
+  test("a checkpoint carrying the session's own token does not break the session", () => {
+    const wm = make();
+    const s = wm.beginEdit("a", { label: "Nudge" });
+    s.update({ dx: 10, dy: 0 });
+    wm.checkpoint("note", { gesture: s.id });
+    assert.equal(s.commit().ok, true);
+    replays(wm);
+    assert.equal(wm.getState().windows.a.placement.x, 10);
+    wm.undo();
+    assert.equal(wm.getState().windows.a.placement.x, 0);
+    assert.equal(wm.undoLabel, "Open window");
+  });
+});
+
+describe("sync and popouts", () => {
+  test("a checkpoint reaches peers as an equal state; the follower records no checkpoint step of its own", () => {
+    const hub = createBroadcastHub();
+    const mk = (id) => {
+      const wm = createWindowManager({ state: createState(), history: true });
+      attachSync({ wm, channel: new hub.BroadcastChannel("wa"), id, schedule: immediateScheduler });
+      return wm;
+    };
+    const a = mk("a");
+    const b = mk("b");
+    hub.deliver();
+    a.create({ id: "w" });
+    hub.deliver();
+    const before = b.log.length;
+    const bLabel = b.undoLabel;
+    a.checkpoint("note");
+    hub.deliver();
+    assert.equal(a.undoLabel, "note");
+    assert.deepEqual(strip(b.getState()), strip(a.getState()));
+    assert.equal(b.log.some((c) => c.type === "history/checkpoint"), false);
+    assert.notEqual(b.undoLabel, "note");
+    assert.ok(b.log.length >= before);
+    void bLabel;
+  });
+
+  test("popouts ignores a checkpoint", () => {
+    const doc = createFakeDocument();
+    const root = doc.createElement("div");
+    doc.body.append(root);
+    const renderer = createDomRenderer({ root, surfaceFor: createSurfaceRegistry(), document: doc, anchorFallback: false });
+    const wm = createWindowManager({ renderer, history: true });
+    wm.create({ id: "a" });
+    const opened = [];
+    const popouts = attachPopouts({ wm, renderer, open: (...args) => (opened.push(args), createFakeWindow()) });
+    wm.checkpoint("note");
+    assert.equal(opened.length, 0);
+    assert.equal(wm.undoLabel, "note");
+    assert.equal(popouts.isPoppedOut("a"), false);
+  });
+});

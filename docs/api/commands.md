@@ -908,11 +908,11 @@ Drops the namespace's envelope (value and version). Removing a namespace that ha
 { type: "history/checkpoint", label?, gesture? }
 ```
 
-An explicit undo step that changes nothing else, for a host that keeps its own undo action for something window-algebra does not hold (a content edit, an agent step). Every other command that changes nothing is `unchanged` and leaves no step; this one never is: the result is `applied`, and its `state` is a new object with the same content (a shallow copy), so the manager records one step. `label` is a non-empty string (the step's `undoLabel` / `redoLabel`; without it the [catalog](./palette.md) title, "Checkpoint", is used). It is an ordinary command: logged, replayed (a replay lands on an equal state), batched, and subject to `history: false`, `history.ignore` (`"history/checkpoint"`, `"history/*"` or a predicate) and gesture coalescing (a checkpoint carrying the open gesture's token joins that gesture's step). Undoing the step returns the state as it was before (equal content). See [the pattern for hosts](./manager.md#hosts-that-record-their-own-undo-steps).
+An explicit undo step that changes nothing else, for a host that keeps its own undo action for something window-algebra does not hold (a content edit, an agent step). Every other command that changes nothing is `unchanged` and leaves no step; this one never is: the result is `applied`, and its `state` is a new object with the same content (a shallow copy), so the manager records one step. `label` is a non-blank string of at most 128 characters, the same rule as a transaction `name` (the step's `undoLabel` / `redoLabel`; without it the [catalog](./palette.md) title, "Checkpoint", is used). It is an ordinary command: logged, replayed (a replay lands on an equal state), batched, and subject to `history: false`, `history.ignore` (`"history/checkpoint"`, `"history/*"` or a predicate) and gesture coalescing (a checkpoint carrying the open gesture's token joins that gesture's step). Undoing the step returns the state as it was before (equal content). See [the pattern for hosts](./manager.md#hosts-that-record-their-own-undo-steps).
 
 - **Events:** `history/checkpointed { label? }`.
 - **Effects:** none.
-- **Rejections:** `invalid-label` (`category` invalid; `detail: { label }`).
+- **Rejections:** `invalid-label` (`category` invalid; `detail: { labelType, length? }`, never the value itself, which may not be printable).
 
 ## Custom commands
 

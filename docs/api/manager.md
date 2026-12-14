@@ -403,7 +403,10 @@ What it does and does not do:
 - `history: false` on the command (`wm.checkpoint(label, { history: false })`) and `history.ignore` (`"history/checkpoint"`, `"history/*"`, a predicate) apply as for any command: it is logged and applied but is not a step. `history: true` on the command wins over `ignore`.
 - A checkpoint carrying the token of the open `gesture` coalesces into that gesture's step (several checkpoints in a row with one token are one step). A gesture step holding other commands is labelled by its commands as usual.
 - With `history` off there is no step to record; the checkpoint is still applied, logged and announced.
-- `label`, if given, must be a non-empty string (`invalid-label`).
+- `label`, if given, must be a non-blank string of at most 128 characters, like a transaction `name` (`invalid-label`).
+- **Inside a gesture** the step is named by all its commands: a checkpoint followed by a move under one token reads "Drag note (+1 more)" (the first command's name decides which comes first), a move followed by the checkpoint reads "Move window (+1 more)".
+- **Sync is per tab.** With `attachSync` a checkpoint reaches peers as an equal state, which a follower adopts without recording a step (a snapshot from a peer is not a command of its own history); each tab's checkpoints, undo stack and host actions are local to it. `attachPopouts` ignores it.
+- **A palette or UI that mirrors steps** can hide it: `paletteEntries(state, { exclude: ["history/checkpoint"] })` (or `createPalette({ exclude })`), since it is a command for hosts to send, not for people to pick.
 
 ### Keeping commands out of undo
 
