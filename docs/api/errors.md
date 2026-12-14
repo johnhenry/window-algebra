@@ -14,7 +14,8 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 
 | Where | Shape |
 | --- | --- |
-| `update` / `wm.dispatch` / `wm.simulate` | `{ state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [] }` |
+| `update` / `wm.dispatch` / `wm.simulate` | `{ ok: false, outcome: "rejected", state: <unchanged>, events: [{ type: "command/rejected", command, id, reason }], effects: [], reason, category }` |
+| `batch` / `wm.transaction` / `wm.batch` | the same, plus `failed: { index, command, reason, category }` and `steps`; the original state, no effects |
 | `wm.load` | returns `null`; subscribers get `state/load-rejected { reason, version? }` |
 | `migrate` | `{ ok: false, state: null, reason, version? }` |
 | `validate` (layout trees) | `{ ok: false, errors: [{ path, message }] }` |
@@ -23,6 +24,15 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 | `matchRules` | an uncompilable `titleRegex` simply doesn't match |
 
 ## Every rejection reason
+
+`reason` is the stable machine code. `category` is a closed set of four, the same four Constrain uses: `invalid` (malformed input), `missing` (names something that does not exist), `conflict` (well formed, but refused) and `failed` (an extension threw). An extension's `command/rejected` event may carry its own `category`, honoured only when it is one of the four; anything else is inferred from `reason`, and an unknown reason is `conflict`.
+
+| Category | Reasons |
+| --- | --- |
+| invalid | `invalid-command`, `invalid-id`, every `invalid-*` and `missing-*` reason (`invalid-geometry`, `invalid-config`, `missing-id`, ...), `unknown-command`, and the unknown enum values `unknown-layer`, `unknown-layout`, `unknown-mode`, `unknown-role`, `unknown-status`, `unknown-zone` |
+| missing | `unknown-window`, `unknown-parent`, `unknown-workspace`, `unknown-output`, `unknown-split`, `foreign-reference` |
+| conflict | `duplicate-id`, and every policy refusal: `blocked`, `not-draggable`, `drag-disabled`, `not-tiled`, `not-bsp`, `not-resizable`, `too-small`, `has-parent`, `hidden-parent`, `last-workspace`, `last-workspace-on-output`, `last-output`, `no-urgent-window`, `empty-scratchpad`, `not-scratchpad`, `not-on-workspace`, `popup-blocked`, ... and any extension reason not listed |
+| failed | `handler-threw` |
 
 | Reason | Commands (or source) |
 | --- | --- |

@@ -25,18 +25,22 @@ A command is a plain object that expresses intent: `{ type: "window/focus", id: 
 ```js
 import { update, reduce, replay, COMMANDS } from "@johnhenry/window-algebra";
 
-update(state, command, extensions?) → { state, events, effects }
+update(state, command, extensions?, options?) → { ok, outcome, state, events, effects, edits }   // or { ok: false, outcome: "rejected", reason, category, ... }
+batch(state, commands, extensions?, options?) → the same, all or nothing, plus { steps } / { failed, steps }
 reduce(state, command, extensions?) → state          // update(...).state
 replay(state, commands, extensions?) → state         // migrate(state), then reduce each command
 COMMANDS                                              // frozen array of the 58 built-in command types
 ```
 
+- `ok`, `outcome`, `edits`, `reason`, `category`, `change`: the result contract, see [Results](./manager.md#results-ok-outcome-edits-change). `outcome` is `applied`, `adjusted`, `unchanged` or `rejected`. A result whose state equals the input (deep) is `unchanged` and returns the input reference. `options.context` adds the `change` summary.
 - `state`: the next state. When nothing changed it is **the same reference** as the input.
 - `events`: an array of event objects recording what happened, in order. See [Events](./events.md).
 - `effects`: an array of effect values for the effectful shell. There are only two types, `{ type: "render" }` and `{ type: "focus", id }` (`id` may be `null`). Effects are de-duplicated by `type`, keeping the **last** occurrence, so a command that focuses twice yields one `focus` effect naming the final target.
-- `extensions`: optional `{ [type]: (state, command) => ({ state, events?, effects? }) }`. An extension handler **overrides** a built-in of the same type. Missing `events`/`effects` default to `[]`. A handler that throws (or returns something that is not `{ state, ... }`) makes the command a `handler-threw` rejection instead of propagating the exception.
+- `extensions`: optional `{ [type]: (state, command) => ({ state, events?, effects?, edits? }) }`. `edits` (`{ path, requested, accepted }`) is how a handler reports an adjusted value. An extension handler **overrides** a built-in of the same type. Missing `events`/`effects` default to `[]`. A handler that throws (or returns something that is not `{ state, ... }`) makes the command a `handler-threw` rejection instead of propagating the exception.
 - A `null`/non-object command, or one without a string `type`, is rejected as `invalid-command`. An unknown `type` is rejected as `unknown-command`. A command whose `id`, `target`, `to`, `parent`, `workspace`, `output` or `fallback` is an `Object.prototype` key (`__proto__`, `constructor`, `toString`, ...) is rejected as `invalid-id`, so those names can never be window, workspace or output ids. A non-string `id` or `target`, or an object `parent` or `anchor.to`, is rejected as `invalid-id` too (the manager turns its own window references into ids before `update` sees them).
 - `replay` migrates its starting state first (see [Versioning](./versioning.md)). If migration fails, it replays from the state as given.
+
+`batch(state, commands, extensions?, options?)` applies the commands in order against the staged state. If one is rejected the original state comes back with no effects and `failed: { index, command, reason, category }` (later commands do not run); on success the events are concatenated, effects de-duplicated (one `render`) and `steps` lists what each command did.
 
 `COMMANDS` is `Object.keys` of the built-in handler table, 58 entries, in the order the sections below follow.
 

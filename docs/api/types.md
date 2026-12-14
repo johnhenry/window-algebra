@@ -107,7 +107,7 @@ update(state, { type: "window/move", id: "a", x: "bogus" }, {}); // error: a bui
 
 ## Events and effects
 
-`Event` is the union of the 47 event interfaces (`UpdateEvent` for those `update` returns, `ManagerEvent` for `history/changed`, `state/loaded`, `state/load-rejected`), with the exact fields documented in [Events](./events.md); `EventOf<"window/focused">` picks one. `Effect` is `{ type: "render" } | { type: "focus"; id: string | null }`. `command/rejected.reason` is a `RejectionReason` (every reason in [Errors](./errors.md)), widened to `string` because an extension may add its own. `update` returns `UpdateResult = { state; events: UpdateEvent[]; effects: Effect[] }`.
+`Event` is the union of the 47 event interfaces (`UpdateEvent` for those `update` returns, `ManagerEvent` for `history/changed`, `state/loaded`, `state/load-rejected`), with the exact fields documented in [Events](./events.md); `EventOf<"window/focused">` picks one. `Effect` is `{ type: "render" } | { type: "focus"; id: string | null }`. `command/rejected.reason` is a `RejectionReason` (every reason in [Errors](./errors.md)), widened to `string` because an extension may add its own. `update` returns `UpdateResult = Succeeded | Rejected` (discriminated on `ok` and `outcome`; see [Results](./manager.md#results-ok-outcome-edits-change)); `batch` and the manager's transactions return `BatchResult`, and a transaction callback receives a `StagedManager<C>`.
 
 ## State
 

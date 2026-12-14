@@ -14,6 +14,9 @@ import { DROPS, dropHandlers } from "./state/drops.mjs";
 import { migrate } from "./state/migrate.mjs";
 import { placementOf, windowGeometry } from "./geometry/space.mjs";
 import { createRefCache } from "./ref-cache.mjs";
+import { reject } from "./state/outcome.mjs";
+import { createStaging } from "./state/batch.mjs";
+import { COMMAND_CATALOG } from "./palette/catalog.mjs";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
 const REF_OWNERS = new WeakMap();
@@ -91,6 +94,7 @@ const coalesce = (commands, command) => {
  *   undo/redo (number = limit); the object form also takes `ignore`, command types that are applied
  *   and logged but never become an undo step (focus and stacking, say)
  * @param {(effect: object, wm: object) => void} [options.onEffect] interpret effects
+ * @param {object} [options.catalog] extra command descriptions `{ [type]: { title } }` for `undoLabel`/`redoLabel`
  * @param {(rejection: object, command: object, wm: object) => void} [options.onRejected] called once per
  *   `command/rejected` event a dispatch produces (after subscribers are notified), so a UI can say why
  *
@@ -123,6 +127,7 @@ export const createWindowManager = ({
   history: historyOption = false,
   onEffect,
   onRejected,
+  catalog,
 } = {}) => {
   const dropRegistry = { ...DROPS, ...drops };
   const extensions = drops ? { ...dropHandlers(dropRegistry), ...extraHandlers } : extraHandlers;
@@ -208,7 +213,7 @@ export const createWindowManager = ({
   };
 
   /** One geometry method: move, resize or edit. A position-only change is a `window/move`, otherwise a `window/resize`. */
-  const geometryMethod = (method) => (target, patch, meta) => {
+  const geometryMethod = (method, { dispatch: send, simulate: probeWith, getState: stateOf }) => (target, patch, meta) => {
     const fields = geometryFields(method, patch);
     const command = {
       // A position-only change is `window/move`; `resize` is always `window/resize` (also for an empty patch's rejection).
@@ -217,10 +222,12 @@ export const createWindowManager = ({
       ...fields,
       ...metaOf(meta),
     };
-    if (Object.keys(fields).length > 0) return dispatch(command);
+    if (Object.keys(fields).length > 0) return send(command);
     // Nothing to change: not a command (no log entry, undo step or notification), but a missing window is still said.
-    const probe = simulate(command);
-    return probe.events.some((event) => event.type === "command/rejected") ? dispatch(command) : { state: getState(), events: [], effects: [] };
+    const probe = probeWith(command);
+    return probe.events.some((event) => event.type === "command/rejected")
+      ? send(command)
+      : { ok: true, outcome: "unchanged", state: stateOf(), events: [], effects: [], edits: [] };
   };
 
   /** Derived presentation tree and compiled render tree, for an output (default: the focused one). */
@@ -297,37 +304,57 @@ export const createWindowManager = ({
       if (command === input) command = { ...input };
       command.anchor = { ...command.anchor, to: id };
     });
+    if (foreign) foreignCommands.add(command);
     return { command, foreign };
   };
 
-  const foreignRejection = (command, state) => ({
-    state,
-    events: [{ type: "command/rejected", command: command.type, id: command.id, reason: "foreign-reference" }],
-    effects: [],
-  });
+  /** Commands that carried another manager's window reference (they are copies, so a WeakSet can mark them). */
+  const foreignCommands = new WeakSet();
 
-  /** What a command would do, without doing it: no history, render, or notification. */
-  const simulate = (input, state = getState()) => {
-    const { command, foreign } = prepare(input);
-    return foreign ? foreignRejection(command, state) : simulateCommand(command, state);
+  /** A prepared command against `state` as a finished result (`ok`, `outcome`, ...). */
+  const evaluatePrepared = (command, state, options) => {
+    if (foreignCommands.has(command)) return reject(state, command, "foreign-reference", options);
+    if (unknownLayout(command)) return reject(state, command, "unknown-layout", options);
+    return update(state, command, extensions, options);
   };
 
-  const simulateCommand = (command, state) =>
-    unknownLayout(command)
-      ? {
-          state,
-          events: [{ type: "command/rejected", command: command.type, id: command.id, reason: "unknown-layout" }],
-          effects: [],
-        }
-      : update(state, command, extensions);
+  const evaluate = (input, state, options) => {
+    const { command } = prepare(input);
+    return { command, out: evaluatePrepared(command, state, options) };
+  };
 
-  const dispatch = (input) => {
-    const { command, foreign } = prepare(input);
-    const out = foreign ? foreignRejection(command, getState()) : simulateCommand(command, getState());
+  // While a callback runs on a staged manager, the real one refuses to change: a command sent to it would
+  // bypass the stage (and could notify or render mid-simulation).
+  let staging = null;
+  // Set when a transaction starts: the gesture open until then is closed, so a reused token begins a new step.
+  let gestureBarrier = false;
+  const guard = (what) => {
+    if (staging) throw new TypeError(`wm.${what}() cannot run inside a simulate()/transaction() callback; use the staged manager the callback receives.`);
+  };
+
+  /**
+   * What a command would do, without doing it: no history, render, effects or notification.
+   * `simulate(command, state?, { context? })`; `simulate(fn, { context? })` runs `fn` on a staged manager
+   * (see `transaction`) and never commits.
+   */
+  const simulate = (input, second, third) => {
+    if (typeof input === "function") return runStaged(input, { commit: false, options: second });
+    if (second !== undefined && (second === null || typeof second !== "object" || !("windows" in second))) {
+      throw new TypeError("wm.simulate(command, state?, options?): the second argument is a state; pass options third.");
+    }
+    return evaluate(input, second === undefined ? getState() : second, third).out;
+  };
+
+  const dispatch = (input, options) => {
+    guard("dispatch");
+    const { command, out } = evaluate(input, getState(), options);
+    const prior = getState();
     if (out.state !== getState()) {
       const last = entries[entries.length - 1];
       const token = command?.gesture;
-      if (token != null && undone.length === 0 && last?.gesture === token) {
+      const closed = gestureBarrier;
+      gestureBarrier = false;
+      if (token != null && undone.length === 0 && !closed && last?.gesture === token) {
         // Same gesture: replace the present (the gesture's first command already
         // pushed the pre-gesture state) and extend the entry. An ignored command
         // carrying the open gesture's token joins the gesture too.
@@ -355,9 +382,134 @@ export const createWindowManager = ({
       if (effect.type === "render") render(command);
       else onEffect?.(effect, wm);
     }
+    // An unchanged result (same state) makes no undo step and no notification; a rejection still says why.
+    if (out.ok && out.state === prior) return out;
     notify(out.events, command);
     if (onRejected) for (const event of out.events) if (event.type === "command/rejected") onRejected(event, command, wm);
     return out;
+  };
+
+  const STAGED_OPTIONS = ["name", "context", "state"];
+  const checkOptions = (options, commit) => {
+    if (options === undefined) return {};
+    if (options === null || typeof options !== "object" || Array.isArray(options)) throw new TypeError("Expected an options object.");
+    for (const key of Object.keys(options)) if (!STAGED_OPTIONS.includes(key) || (key === "state" && commit)) throw new TypeError(`Unknown option "${key}".`);
+    if (options.name !== undefined && (typeof options.name !== "string" || !options.name.trim() || options.name.length > 128)) throw new TypeError("Invalid transaction name.");
+    if (options.context !== undefined && typeof options.context !== "boolean") throw new TypeError("context must be a boolean.");
+    return options;
+  };
+
+  /**
+   * The staged manager a callback receives: the same command methods as the manager, applied to a staged state
+   * with nothing committed. A rejected step is returned to the callback (which may keep going); the first one
+   * fails the whole run. It stops working when the run ends.
+   */
+  const stagedManager = (stage, isOpen) => {
+    const open = () => {
+      if (!isOpen()) throw new TypeError("This staged manager is only valid inside its simulate()/transaction() callback.");
+    };
+    const stagedDispatch = (input, extra) => {
+      open();
+      if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
+      return stage.apply(prepare(input).command);
+    };
+    const stagedSimulate = (input, state = stage.state, options) => {
+      open();
+      return evaluate(input, state, options).out;
+    };
+    const hooks = { dispatch: stagedDispatch, simulate: stagedSimulate, getState: () => (open(), stage.state) };
+    const unavailable = (what) => () => {
+      throw new TypeError(`${what}() is not available inside a simulate()/transaction() callback.`);
+    };
+    const staged = {
+      ...commandMethods(hooks),
+      dispatch: stagedDispatch,
+      simulate: stagedSimulate,
+      getState: hooks.getState,
+      get state() {
+        return hooks.getState();
+      },
+      placement(target) {
+        open();
+        const t = resolveTarget(target);
+        return t.foreign ? undefined : placementOf(stage.state, t.id);
+      },
+      ref: makeRef,
+      get refs() {
+        open();
+        return Object.freeze(Object.keys(stage.state.windows).map(refFor));
+      },
+    };
+    for (const name of ["undo", "redo", "load", "transaction", "batch", "subscribe"]) staged[name] = unavailable(`wm.${name}`);
+    return Object.freeze(staged);
+  };
+
+  /** Run `fn` on a staged manager; `commit` keeps a successful result as one history step, one render and one notification. */
+  const runStaged = (fn, { commit, options: given }) => {
+    guard(commit ? "transaction" : "simulate");
+    if (commit) gestureBarrier = true;
+    if (typeof fn !== "function" || ["AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"].includes(fn.constructor?.name)) throw new TypeError("Use a synchronous callback.");
+    const options = checkOptions(given, commit);
+    const base = options.state ?? getState();
+    const stage = createStaging(base, (state, command) => evaluatePrepared(command, state), { context: options.context });
+    let open = true;
+    const view = stagedManager(stage, () => open);
+    staging = stage;
+    let out;
+    try {
+      const returned = fn(view);
+      if (returned && typeof returned.then === "function") throw new TypeError("Use a synchronous callback: a transaction cannot wait.");
+      out = stage.finish();
+    } finally {
+      open = false;
+      staging = null;
+    }
+    if (!commit) return out;
+    return commitStaged(out, stage, options.name);
+  };
+
+  /** Keep a finished staged run: one history step, one render, one notification; or, when it failed, only the rejection. */
+  const commitStaged = (out, stage, name) => {
+    if (!out.ok) {
+      notify(out.events, out.failed.command);
+      if (onRejected) for (const event of out.events) onRejected(event, out.failed.command, api);
+      return out;
+    }
+    if (out.steps.length === 0) return out;
+    const commands = stage.changed;
+    const prior = getState();
+    if (out.state !== prior) {
+      if (commands.every(skipsHistory)) {
+        // Every change is of an ignored kind: applied and logged, but not an undo step (see `dispatch`).
+        if (undone.length > 0) {
+          if (transient === 0) redoBase = getState();
+          transient += commands.length;
+        }
+        history = { ...history, present: out.state };
+        for (const command of commands) entries.push({ command, ignored: true });
+      } else {
+        history = historyOn ? record(history, out.state) : { ...history, present: out.state };
+        entries.push({ commands, ...(name ? { name } : {}) });
+        undone = [];
+        transient = 0;
+        redoBase = undefined;
+      }
+    }
+    for (const effect of out.effects) {
+      if (effect.type === "render") render(commands.some(isImmediate) ? { immediate: true } : undefined);
+      else onEffect?.(effect, api);
+    }
+    if (out.state === prior) return out;
+    notify(out.events, { type: "transaction", ...(name ? { name } : {}), commands: out.steps.map((step) => step.command) });
+    return out;
+  };
+
+  /** Apply commands atomically: all of them or none. One undo step, one render, one notification. */
+  const applyBatch = (commands, options) => {
+    if (!Array.isArray(commands)) throw new TypeError("wm.batch(commands) takes an array of commands.");
+    return runStaged((staged) => {
+      for (const command of commands) if (!staged.dispatch(command).ok) break;
+    }, { commit: true, options });
   };
 
   /**
@@ -397,6 +549,15 @@ export const createWindowManager = ({
   /** The commands a recorded step holds (a load marker holds none). */
   const stepCommands = (entry) => entry.commands ?? (entry.command ? [entry.command] : []);
 
+  // Undo and redo words: a transaction's `name`, else the command catalog's title (several commands: the first
+  // title, and how many other kinds there are).
+  const titles = { ...COMMAND_CATALOG, ...catalog };
+  const describe = (commands) => {
+    const names = [...new Set(commands.map((command) => titles[command?.type]?.title ?? String(command?.type)))];
+    return names.length === 0 ? "Change" : names.length === 1 ? names[0] : `${names[0]} (+${names.length - 1} more)`;
+  };
+  const labelOf = (entry) => (entry === undefined ? null : (entry.name ?? (entry.load !== undefined ? "Load state" : describe(stepCommands(entry)))));
+
   /**
    * How many history steps to take so the last (undo) or next (redo) step whose commands
    * satisfy `where` is included; 0 when there is none. Steps in between go with it.
@@ -429,7 +590,74 @@ export const createWindowManager = ({
     return getState();
   };
 
-  const command = (type) => (id, rest = {}) => dispatch({ type, id, ...rest });
+  /** The command methods (`wm.focus(...)`, `wm.move(...)`, ...), over any `dispatch`: the manager's or a staged one's. */
+  const commandMethods = (hooks) => {
+    const { dispatch } = hooks;
+    const command = (type) => (id, rest = {}) => dispatch({ type, id, ...rest });
+    return {
+      create: (options) => dispatch({ ...options, type: "window/create" }),
+      close: command("window/close"),
+      focus: command("window/focus"),
+      blur: () => dispatch({ type: "window/blur" }),
+      focusNext: () => dispatch({ type: "focus/next" }),
+      focusPrevious: () => dispatch({ type: "focus/previous" }),
+      /** Focus the oldest urgent window (switching workspace if needed). */
+      focusUrgent: () => dispatch({ type: "focus/urgent" }),
+      raise: command("window/raise"),
+      lower: command("window/lower"),
+      /** `move(id, { x?, y? }, meta?)`: omitted fields keep their value (`"center"` allowed). */
+      move: geometryMethod("move", hooks),
+      /** `resize(id, { width?, height? }, meta?)`: native size limits apply. */
+      resize: geometryMethod("resize", hooks),
+      /** `edit(id, { x?, y?, width?, height? }, meta?)`: one atomic command for a mixed change. */
+      edit: geometryMethod("edit", hooks),
+      setMode: (id, mode) => dispatch({ type: "window/set-mode", id, mode }),
+      toggleFloating: command("window/toggle-floating"),
+      minimize: command("window/minimize"),
+      maximize: command("window/maximize"),
+      fullscreen: command("window/fullscreen"),
+      restore: command("window/restore"),
+      toggleMaximize: command("window/toggle-maximize"),
+      toggleFullscreen: command("window/toggle-fullscreen"),
+      /** GoldenLayout/Dockview-style pop-out; see `attachPopouts` for the actual browser window. */
+      popOut: command("window/pop-out"),
+      popIn: command("window/pop-in"),
+      promote: command("window/promote"),
+      swap: (id, target) => dispatch({ type: "window/swap", id, target }),
+      /** Drop a tiled window onto another: zone "center" | "left" | "right" | "top" | "bottom". */
+      drop: (id, target, zone, rest = {}) => dispatch({ ...rest, type: "window/drop", id, target, zone }),
+      swapNext: (id) => dispatch({ type: "window/swap-next", id }),
+      swapPrevious: (id) => dispatch({ type: "window/swap-previous", id }),
+      moveBefore: (id, target) => dispatch({ type: "window/move-before", id, ...(target ? { target } : {}) }),
+      moveAfter: (id, target) => dispatch({ type: "window/move-after", id, ...(target ? { target } : {}) }),
+      setDraggable: (id, draggable) => dispatch({ type: "window/set-draggable", id, draggable }),
+      /** Mark (or clear) a window's urgency hint; `urgent` defaults to true. */
+      setUrgent: (id, urgent = true) => dispatch({ type: "window/set-urgent", id, urgent }),
+      moveToWorkspace: (id, workspace) => dispatch({ type: "window/move-to-workspace", id, workspace }),
+      toScratchpad: command("window/to-scratchpad"),
+      toggleScratchpad: (id) => dispatch({ type: "scratchpad/toggle", ...(id ? { id } : {}) }),
+      setSticky: (id, sticky = true) => dispatch({ type: "window/set-sticky", id, sticky }),
+      toggleSticky: command("window/toggle-sticky"),
+      createWorkspace: (id, options = {}) => dispatch({ ...options, type: "workspace/create", id }),
+      activateWorkspace: command("workspace/activate"),
+      /** Create a new output (sway-style display/stage); see `output/create`. */
+      createOutput: (id, options = {}) => dispatch({ ...options, type: "output/create", id }),
+      /** Remove an output, moving its workspaces onto `options.fallback` (default: another output). */
+      removeOutput: (id, options = {}) => dispatch({ ...options, type: "output/remove", id }),
+      /** Focus another output; keyboard focus follows to a window on it, if any. */
+      focusOutput: command("output/focus"),
+      /** Move a workspace (and everything on it) onto another output. */
+      moveWorkspaceToOutput: (id, output, options = {}) => dispatch({ ...options, type: "workspace/move-to-output", id, output }),
+      setLayout: (layout, workspace) => dispatch({ type: "layout/set", layout, workspace }),
+      setRatio: (ratio, options = {}) => dispatch({ ...options, type: "layout/set-ratio", ratio }),
+      /** Resize a persisted split: `resizeSplit(path, { delta } | { weights }, options)`. */
+      resizeSplit: (path, change = {}, options = {}) => dispatch({ ...options, ...change, type: "layout/resize-split", path }),
+      /** xmonad `ToggleLayouts`: flip between two stored layouts (`a`/`b` optional after the first call). */
+      toggleLayout: (a, b, workspace) => dispatch({ type: "layout/toggle", a, b, workspace }),
+      /** Replace `config.rules` wholesale. */
+      setRules: (rules) => dispatch({ type: "rules/set", rules }),
+    };
+  };
 
   const api = {
     getState,
@@ -438,6 +666,8 @@ export const createWindowManager = ({
     },
     dispatch,
     simulate,
+    transaction: (fn, options) => runStaged(fn, { commit: true, options }),
+    batch: (commands, options) => (guard("batch"), applyBatch(commands, options)),
     /** The drop-interpreter registry in effect (DROPS plus the `drops` option). */
     drops: dropRegistry,
     /** Command handlers passed to `update` (the `extensions` option plus custom drops), for pure dry runs. */
@@ -448,13 +678,14 @@ export const createWindowManager = ({
     },
     /** Derived presentation tree and compiled render tree for the current state. */
     present,
-    render,
+    render: (command) => (guard("render"), render(command)),
     /**
      * Attach, replace, or (passing no renderer) remove the renderer driving
      * a given output's stage, then render it immediately. Multiple outputs
      * are driven by calling this once per output id.
      */
     setRenderer(outputId, outputRenderer) {
+      guard("setRenderer");
       if (outputRenderer) rendererMap.set(outputId, outputRenderer);
       else rendererMap.delete(outputId);
       render();
@@ -473,22 +704,7 @@ export const createWindowManager = ({
     /** Realized geometry, if the renderer can measure. */
     measure: () => renderer?.measure?.() ?? {},
 
-    create: (options) => dispatch({ ...options, type: "window/create" }),
-    close: command("window/close"),
-    focus: command("window/focus"),
-    blur: () => dispatch({ type: "window/blur" }),
-    focusNext: () => dispatch({ type: "focus/next" }),
-    focusPrevious: () => dispatch({ type: "focus/previous" }),
-    /** Focus the oldest urgent window (switching workspace if needed). */
-    focusUrgent: () => dispatch({ type: "focus/urgent" }),
-    raise: command("window/raise"),
-    lower: command("window/lower"),
-    /** `move(id, { x?, y? }, meta?)`: omitted fields keep their value (`"center"` allowed). */
-    move: geometryMethod("move"),
-    /** `resize(id, { width?, height? }, meta?)`: native size limits apply. */
-    resize: geometryMethod("resize"),
-    /** `edit(id, { x?, y?, width?, height? }, meta?)`: one atomic command for a mixed change. */
-    edit: geometryMethod("edit"),
+    ...commandMethods({ dispatch, simulate, getState }),
     /** The identity reference for a window id (same object every time); see `refs`. */
     ref: makeRef,
     /** References to every window in the current state, in state order. */
@@ -513,61 +729,24 @@ export const createWindowManager = ({
       // A render still waiting in the scheduler means the measurement predates the current state: say so.
       return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });
     },
-    setMode: (id, mode) => dispatch({ type: "window/set-mode", id, mode }),
-    toggleFloating: command("window/toggle-floating"),
-    minimize: command("window/minimize"),
-    maximize: command("window/maximize"),
-    fullscreen: command("window/fullscreen"),
-    restore: command("window/restore"),
-    toggleMaximize: command("window/toggle-maximize"),
-    toggleFullscreen: command("window/toggle-fullscreen"),
-    /** GoldenLayout/Dockview-style pop-out; see `attachPopouts` for the actual browser window. */
-    popOut: command("window/pop-out"),
-    popIn: command("window/pop-in"),
-    promote: command("window/promote"),
-    swap: (id, target) => dispatch({ type: "window/swap", id, target }),
-    /** Drop a tiled window onto another: zone "center" | "left" | "right" | "top" | "bottom". */
-    drop: (id, target, zone, rest = {}) => dispatch({ ...rest, type: "window/drop", id, target, zone }),
-    swapNext: (id) => dispatch({ type: "window/swap-next", id }),
-    swapPrevious: (id) => dispatch({ type: "window/swap-previous", id }),
-    moveBefore: (id, target) => dispatch({ type: "window/move-before", id, ...(target ? { target } : {}) }),
-    moveAfter: (id, target) => dispatch({ type: "window/move-after", id, ...(target ? { target } : {}) }),
-    setDraggable: (id, draggable) => dispatch({ type: "window/set-draggable", id, draggable }),
-    /** Mark (or clear) a window's urgency hint; `urgent` defaults to true. */
-    setUrgent: (id, urgent = true) => dispatch({ type: "window/set-urgent", id, urgent }),
-    moveToWorkspace: (id, workspace) => dispatch({ type: "window/move-to-workspace", id, workspace }),
-    toScratchpad: command("window/to-scratchpad"),
-    toggleScratchpad: (id) => dispatch({ type: "scratchpad/toggle", ...(id ? { id } : {}) }),
-    setSticky: (id, sticky = true) => dispatch({ type: "window/set-sticky", id, sticky }),
-    toggleSticky: command("window/toggle-sticky"),
-    createWorkspace: (id, options = {}) => dispatch({ ...options, type: "workspace/create", id }),
-    activateWorkspace: command("workspace/activate"),
-    /** Create a new output (sway-style display/stage); see `output/create`. */
-    createOutput: (id, options = {}) => dispatch({ ...options, type: "output/create", id }),
-    /** Remove an output, moving its workspaces onto `options.fallback` (default: another output). */
-    removeOutput: (id, options = {}) => dispatch({ ...options, type: "output/remove", id }),
-    /** Focus another output; keyboard focus follows to a window on it, if any. */
-    focusOutput: command("output/focus"),
-    /** Move a workspace (and everything on it) onto another output. */
-    moveWorkspaceToOutput: (id, output, options = {}) => dispatch({ ...options, type: "workspace/move-to-output", id, output }),
-    setLayout: (layout, workspace) => dispatch({ type: "layout/set", layout, workspace }),
-    setRatio: (ratio, options = {}) => dispatch({ ...options, type: "layout/set-ratio", ratio }),
-    /** Resize a persisted split: `resizeSplit(path, { delta } | { weights }, options)`. */
-    resizeSplit: (path, change = {}, options = {}) => dispatch({ ...options, ...change, type: "layout/resize-split", path }),
-    /** xmonad `ToggleLayouts`: flip between two stored layouts (`a`/`b` optional after the first call). */
-    toggleLayout: (a, b, workspace) => dispatch({ type: "layout/toggle", a, b, workspace }),
-    /** Replace `config.rules` wholesale. */
-    setRules: (rules) => dispatch({ type: "rules/set", rules }),
 
     /**
      * Step back; `{ where(commands) }` goes back through the latest step whose commands satisfy it,
      * undoing any steps after it (so a host can undo layout changes only).
      */
-    undo: (options = {}) => travel(undoHistory, -1, options?.where),
-    redo: (options = {}) => travel(redoHistory, 1, options?.where),
+    undo: (options = {}) => (guard("undo"), travel(undoHistory, -1, options?.where)),
+    redo: (options = {}) => (guard("redo"), travel(redoHistory, 1, options?.where)),
     /** Is there an undo step whose commands satisfy `where`? */
     canUndoWhere: (where) => canUndo(history) && stepsTo(-1, where) > 0,
     canRedoWhere: (where) => canRedo(history) && stepsTo(1, where) > 0,
+    /** The name of the step `undo()` would take back (a transaction's `name`, else the command's catalog title), or `null`. */
+    get undoLabel() {
+      return canUndo(history) ? labelOf(entries.findLast((entry) => !entry.ignored)) : null;
+    },
+    /** The name of the step `redo()` would bring back, or `null`. */
+    get redoLabel() {
+      return canRedo(history) && undone.length > 0 ? labelOf(undone[0][0]) : null;
+    },
     get canUndo() {
       return canUndo(history);
     },
@@ -585,6 +764,7 @@ export const createWindowManager = ({
      * the manager's own state is left untouched.
      */
     load(state) {
+      guard("load");
       let parsed;
       try {
         parsed = typeof state === "string" ? JSON.parse(state) : state;

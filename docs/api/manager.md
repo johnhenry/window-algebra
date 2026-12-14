@@ -10,6 +10,8 @@
 - [State access and dispatch](#state-access-and-dispatch)
 - [Rendering and outputs](#rendering-and-outputs)
 - [Convenience methods](#convenience-methods)
+- [Results: `ok`, `outcome`, `edits`, `change`](#results-ok-outcome-edits-change)
+- [Transactions and simulation](#transactions-and-simulation)
 - [Geometry edits: `move`, `resize`, `edit`](#geometry-edits-move-resize-edit)
 - [Window references](#window-references)
 - [Resolved geometry: `placement` and `rect`](#resolved-geometry-placement-and-rect)
@@ -43,8 +45,9 @@ When `drops` is given, the drag-and-drop command handlers (`window/drop`, `swap-
 | Member | Description |
 | --- | --- |
 | `getState()` / `state` (getter) | The current state. |
-| `dispatch(command)` | Runs the command through `simulate` (so manager-level rejections apply), commits the new state if it changed, records history and the log, runs effects (`render` → the renderers; anything else → `onEffect`), notifies subscribers, and returns `{ state, events, effects }`. |
-| `simulate(command, state = getState())` | A dry run: the same result `dispatch` would return, with no history, render, log or notification. The drag preview uses it so custom extensions and drops apply. |
+| `dispatch(command)` | Runs the command through `simulate` (so manager-level rejections apply), commits the new state if it changed, records history and the log, runs effects (`render` → the renderers; anything else → `onEffect`), notifies subscribers, and returns the [result](#results-ok-outcome-edits-change). An `unchanged` result makes no undo step, log entry or notification. `dispatch(command, { context: true })` adds `change`. |
+| `simulate(command, state = getState(), options?)` | A dry run: the same result `dispatch` would return, with no history, render, log or notification. The drag preview uses it so custom extensions and drops apply. |
+| `simulate(fn, options?)`, `transaction(fn, options?)`, `batch(commands, options?)` | Several steps on a staged manager; see [Transactions and simulation](#transactions-and-simulation). |
 | `subscribe(listener)` | `listener(state, events, command)` after every dispatch, and after undo, redo and load (with `command` = `null`). It is called even when a command was rejected (the rejection is in `events`). Returns an unsubscribe function. |
 | `extensions` | The command handlers passed to `update`: your `extensions`, plus the rebuilt drop handlers when `drops` was given. |
 | `drops` | The drop-interpreter registry in effect (`DROPS` plus `drops`). |
@@ -115,6 +118,55 @@ Each is a thin `dispatch` of one command, and returns what `dispatch` returns. E
 
 There is no convenience method for `window/set-layer`, `window/set-title`, `window/set-constraints`, `window/detach`, `workspace/remove`, `workspace/rename`, `workspace/reorder`, `output/reorder`, `window/from-scratchpad`, `layout/to-tree`, `layout/rotate-split` or `config/set`. Use `dispatch`.
 
+## Results: `ok`, `outcome`, `edits`, `change`
+
+`update`, `batch`, `wm.dispatch`, `wm.simulate` and every convenience method return one discriminated shape. Branch on `ok`, then `outcome`. The vocabulary is shared with [Constrain](https://github.com/johnhenry/constrain): the same `ok`, `outcome` values, `reason` and `edits`.
+
+| `ok` | `outcome` | Meaning | Extra fields |
+| --- | --- | --- | --- |
+| `true` | `applied` | The state changed as asked. | `state`, `events`, `effects`, `edits` |
+| `true` | `adjusted` | Accepted, but a requested value was changed (a size clamped to `constraints`). | same; at least one `edits` entry has `requested !== accepted` |
+| `true` | `unchanged` | The state is equal to the one passed in, and `state` is that same reference. | same. No undo step, log entry or notification (effects still run) |
+| `false` | `rejected` | Nothing changed: `state` is the input, `effects` is `[]`. | `reason`, `category`, `events` (the `command/rejected` event), `message?`, `detail?` |
+
+```js
+const out = wm.resize("a", { width: 9999 });
+if (out.ok) console.log(out.outcome, out.edits);
+// "adjusted" [{ path: "a.width", id: "a", field: "width", requested: 9999, accepted: 350 }]
+else console.warn(out.reason); // "unknown-window"
+```
+
+- **`reason`** is the stable machine code and is also the `command/rejected` event's `reason` (every one is in [errors](./errors.md#every-rejection-reason); an extension may add its own). **`category`** is one of `invalid`, `missing`, `conflict`, `failed` (the table is in [errors](./errors.md#every-rejection-reason)). There is no `code` field. `onRejected` and `command/rejected` events are unchanged.
+- **`edits`** lists each value a geometry command asked for (`window/move`, `window/resize`, `window/detach`): `path` is `"<id>.<field>"`; `id` and `field` are always set too, so read those: an id may contain dots, and the field is what follows the last dot. It is `[]` for other commands. A custom handler may return `edits` too; an unequal pair makes the outcome `adjusted`. `"center"` is accepted as given.
+- **Outcomes of other commands.** The outcome is derived from the result, so every command has one: a focus that changes nothing is `unchanged`, a close is `applied`, a missing window is `rejected`.
+- **`change`** (opt-in, `{ context: true }`) is `{ diff, context }`. `diff` is [`diffStates`](#snapshot-and-diff) between the states (empty for `unchanged` and `rejected`). `context.requested` are the windows the commands name (`id`, `target`; a no-op or rejected request still names its windows), `adjusted` the windows with an adjusted edit, `affected` the other windows that changed, `steps` one `{ index, type, requested, affected }` per command and `provenance` maps each window to the step indices that named or changed it. It costs a snapshot per step, so keep it out of drag loops.
+
+## Transactions and simulation
+
+```js
+const out = wm.transaction((m) => {
+  m.resize("left", { width: 400 });
+  m.edit("right", { x: 400, width: 380 });
+}, { name: "Resize pair" });
+```
+
+The callback receives a **staged manager**: the same command methods (`move`, `edit`, `focus`, `dispatch`, ...), plus `state`, `getState`, `placement`, `ref`, `refs` and a pure `simulate`. Each command is validated against the state the previous one produced.
+
+- **On success** the staged state is committed as **one undo step** (`undoLabel` is `name`), **one render** and **one notification** (the subscriber's `command` is `{ type: "transaction", name?, commands }`). `wm.log` holds the commands that changed state, individually, so `replay(wm.origin, wm.log)` still equals the state. The result is the usual one plus `steps` (per command: `index`, `command`, `ok`, `outcome`, `edits` or `reason`/`category`); `edits` are concatenated and the outcome is `adjusted` if any step was.
+- **On failure** (a step is rejected) the callback keeps running, the step's rejection is returned to it, and at the end nothing is kept: state, history and log are untouched, effects are discarded, and the result is `rejected` with the first failing step's `reason` and `failed: { index, command, reason, category }`. Subscribers and `onRejected` hear that one rejection.
+- **Gestures.** Starting a transaction (even one that fails or changes nothing) closes any open gesture: reusing its `gesture` token afterwards starts a new undo step instead of extending the earlier one. `gesture` tokens on commands inside a transaction do not coalesce; they belong to the one transaction step, which `wm.log` records as the transaction's commands.
+- **Failed runs.** With `context: true` a rejected run reports `change.context.rolledBack: true`: an empty `diff`, `steps` that say what was asked, and no `affected` or `provenance`. Staged `dispatch` takes no options (it throws `TypeError`); `context` goes on the transaction or simulate call.
+- **Effects.** Across the steps only `render` (one) and `focus` (the last) collapse; custom effects all run, in order.
+- **`unchanged`** (nothing differs, including an empty callback) makes no step and no notification.
+- **A throw** rolls everything back and is rethrown.
+- **Never async, never nested.** An `async` callback throws `TypeError` before it runs; a callback that returns a promise throws after it ran, and its staged edits are discarded. `async`, generator and async generator functions are refused (and are a type error). Calling `simulate`, `transaction`, `batch`, `dispatch`, `undo`, `redo`, `load`, `setRenderer` or `render` on the outer manager inside a callback throws `TypeError` (read-only calls such as `getState`, `placement` and `simulate(command)` are fine), as do `undo`, `transaction` and the like on the staged one. The staged manager stops working when the callback returns (a deferred use throws `TypeError`).
+- **Rollback covers manager edits only.** Network calls, DOM writes and your own variables are not undone.
+- **History flags.** A transaction is one undo step unless every command that changed state is ignored (`history.ignore`, `history: false`); then it is logged but is not a step. A `gesture` token on a command inside a transaction is ignored.
+- **`simulate(fn, { state?, context? })`** runs the same callback on a staged manager and never commits: no notification, render, effect, history, log or state change, whatever happens. The same callback gives the same result under `simulate` and `transaction`. `simulate(command, state?, options?)` is unchanged.
+- **`batch(commands, { name?, context? })`** is a transaction of a list that stops at the first rejection; the pure equivalent is [`batch(state, commands, extensions?, options?)`](./commands.md) (exported from the package).
+
+Constrain's `simulate(fn)` and `transaction(fn, { name })` follow the same contract, so a host can run one callback against each library and commit only when both candidates are acceptable.
+
 ## Geometry edits: `move`, `resize`, `edit`
 
 ```js
@@ -138,7 +190,7 @@ wm.edit("a", { x: 40, y: 60 }, { gesture });   // optional metadata: gesture, im
 - **Programmer errors throw `TypeError`:** a patch that is not a plain object (a `Date`, a `Map` or a class instance counts: it is never read as an empty patch), an unknown key (`{ w: 3 }`; TypeScript catches this only for object literals, so a non-literal patch with an excess key is this run-time `TypeError`), a key that belongs to the other method (`move("a", { width: 3 })`), and the removed positional form (`move("a", 10, 10)`, whose message points at [the migration guide](../migration/0.2.0.md)).
 - **Centering.** `"center"` is stored as a request, so the window stays centred through later size changes; a numeric `x` or `y` replaces it. Under `rtl`, `x` is the offset from the inline-start (right) edge; nothing is flipped for you (see [Geometry](./geometry.md#physical-and-logical-edges)).
 - **Metadata** (the optional third argument) is limited to `gesture`, `immediate` and `history`; it cannot change the command's `type` or `id`. Absolute runs sharing a `gesture` (`move` with both `x` and `y`, or all four fields of `resize`) still coalesce into one log entry.
-- **`simulate(command, state?)`** is unchanged and still takes commands: `wm.simulate({ type: "window/resize", id: "a", width: 300 })`. The methods above are sugar over `dispatch`, so multi-window atomicity (transactions) is a separate feature of the core, not of these methods.
+- **`simulate(command, state?)`** is unchanged and still takes commands: `wm.simulate({ type: "window/resize", id: "a", width: 300 })`. The methods above are sugar over `dispatch`; use [`transaction`](#transactions-and-simulation) to change several windows atomically (they work on the staged manager too).
 
 ## Window references
 
@@ -197,13 +249,14 @@ It uses the renderer's `measure()` first (`{ output }` reads that output's rende
 | --- | --- |
 | `undo(options?)`, `redo(options?)` | Step through history (requires the `history` option) and return the new state. When the state changes they render and notify `history/changed`, followed by `window/focused`/`window/blurred` (and a `focus` effect) if the restored state has a different focused window, so keyboard focus follows. |
 | `canUndo`, `canRedo` (getters) | Whether a step is available. |
+| `undoLabel`, `redoLabel` (getters) | The name of the step `undo()`/`redo()` would take: a transaction's `name`, else the [command catalog](./palette.md) title (several commands: the first title and `(+n more)`), else the command type; `"Load state"` for a `load()`; `null` when there is no step. Ignored commands never become the label. |
 | `canUndoWhere(where)`, `canRedoWhere(where)` | Whether an undo (redo) step exists whose commands satisfy `where`; see [Undoing only some steps](#undoing-only-some-steps). |
 | `log` (getter) | The commands applied since `origin`, excluding undone ones. A gesture contributes its coalesced commands. Ignored commands (`history.ignore`, `history: false`) are included. |
 | `origin` (getter) | The state `log` replays from: the initial state, or the last successfully `load()`ed one. |
 
 The invariant: `replay(wm.origin, wm.log)` deep-equals `wm.getState()`, through undo, redo, gestures and loads. Without the `history` option there is no undo, but the log is still kept.
 
-Only commands that change state are recorded: a rejected or no-op command leaves history and the log alone. History entries are whole states (`createHistory`/`record`/`undo`/`redo` are also exported for use with any reducer; see below). The default limit is 100 steps.
+Only commands that change state are recorded: a rejected or `unchanged` command leaves history, the log and subscribers alone. A transaction is one step (see [Transactions](#transactions-and-simulation)); `simulate(command, options)` is a `TypeError` (the second argument is a state); undo and redo move over it whole, `undo({ where })` matches on any of its commands, and a new step clears redo (and `redoLabel`). History traversal is by whole steps: a step is never partly undone. History entries are whole states (`createHistory`/`record`/`undo`/`redo` are also exported for use with any reducer; see below). The default limit is 100 steps.
 
 ### Keeping commands out of undo
 
