@@ -21,9 +21,15 @@ import { createRefCache } from "./ref-cache.mjs";
 import { reject, failureCategory } from "./state/outcome.mjs";
 import { createStaging } from "./state/batch.mjs";
 import { createGeometryPipeline, PIPELINE_COMMANDS } from "./state/policies.mjs";
-import { createExtensionData } from "./state/extension-data.mjs";
+import { createExtensionData, snapshotJSON, frozenCopy, errorFor, validNamespace } from "./state/extension-data.mjs";
 import { createEditSessions } from "./edit-session.mjs";
 import { COMMAND_CATALOG } from "./palette/catalog.mjs";
+
+/** The gesture phases that put windows back (see `createGeometryPipeline`). */
+const GESTURE_PHASES_BACK = ["cancel", "restore"];
+/** How many gestures' starting placements a manager remembers (the oldest is forgotten first). */
+const MAX_GESTURE_STARTS = 64;
+const isObjectLike = (value) => value !== null && typeof value === "object";
 
 /** Who owns each reference object (module-wide, so a reference from another manager is recognised as foreign). */
 const REF_OWNERS = new WeakMap();
@@ -193,8 +199,12 @@ export const createWindowManager = ({
   const extensions = registry.size ? { ...withPipeline, ...registry.handlers((state, command) => update(state, command, withPipeline)) } : withPipeline;
   // A state handed in whole is made consistent first: continuous rule policies hold on it from the start, and the
   // baseline (`origin`) is that settled state.
-  const prepared = registry.prepare(given);
-  if (!prepared.ok) throw new TypeError(`createWindowManager({ state }): ${prepared.reason} for extension data "${prepared.detail?.namespace}"${prepared.detail?.reason ? ` (${prepared.detail.reason})` : ""}.`);
+  // It is migrated the way `load` would migrate it (a version 3 state gets its empty slot), and a state that `load` would refuse
+  // throws a `WindowAlgebraError` (`reason`, `category`, `detail`).
+  const migratedGiven = migrate(given);
+  if (!migratedGiven.ok) throw errorFor("createWindowManager({ state })", { reason: migratedGiven.reason, category: "invalid", detail: migratedGiven.version === undefined ? undefined : { version: migratedGiven.version } });
+  const prepared = registry.prepare(migratedGiven.state);
+  if (!prepared.ok) throw errorFor("createWindowManager({ state })", prepared);
   const settled = settlePolicies(prepared.state, policyRunner(extensions));
   const initial = settled.state;
   // The highest rule number this manager has seen anywhere: in the current state, in a state it left behind (undo,
@@ -570,7 +580,7 @@ export const createWindowManager = ({
    * Window references (`wm.ref(id)`) in a command's `id` and `target` become plain ids, so the log, history and any
    * serialized command stay portable. A reference owned by another manager marks the command `foreign`.
    */
-  const prepare = (input) => {
+  const prepare = (input, state = getState(), record = false) => {
     if (input === null || typeof input !== "object") return { command: input, foreign: false };
     // With policies that hang companions off an edit, every geometry command is logged with the depth it ran at, so a replay
     // under another configured `companionDepth` follows the log (a command that already names a depth keeps it).
@@ -599,9 +609,39 @@ export const createWindowManager = ({
     if (command.ruleSeq === undefined && (command.type === "rule/add" || command.type === "rules/set" || (command.type === "config/set" && command.rules !== undefined))) {
       command = { ...command, ruleSeq: ruleHigh };
     }
+    // Data a command carries is read ONCE, here: the command that is validated, logged and replayed holds that one deep-frozen copy
+    // (a getter, a Proxy or a later mutation can answer differently the second time), and the schema version is the
+    // registration's (an unregistered namespace is 0, whatever the caller said).
+    if (command.type === "extension/set" && validNamespace(command.namespace)) {
+      const copy = snapshotJSON(command.value);
+      command = { ...command, ...(copy.ok ? { value: copy.value } : {}), version: registry.version(command.namespace) ?? 0 };
+      if (!copy.ok) refusedCommands.set(command, { reason: "invalid-extension-data", detail: { namespace: command.namespace, ...copy.problem } });
+    } else if (command.type === "window/set-data" && command.data !== undefined) {
+      const copy = snapshotJSON(command.data);
+      command = { ...command, ...(copy.ok ? { data: copy.value } : {}) };
+      if (!copy.ok) refusedCommands.set(command, { reason: "invalid-window-data", detail: { id: typeof command.id === "string" ? command.id : undefined, ...copy.problem } });
+    }
+    // A cancel or restore goes back only to where the gesture began: the start this manager recorded (or none) is stamped over
+    // whatever the caller sent, so it is what the log replays with.
+    if (GESTURE_PHASES_BACK.includes(command.intent?.phase) && PIPELINE_COMMANDS.includes(command.type)) {
+      const begun = command.gesture != null ? gestureStarts.get(command.gesture) : undefined;
+      const { gestureStart: _caller, ...bare } = command;
+      command = begun ? { ...bare, gestureStart: Object.fromEntries([command.id, ...Object.keys(isObjectLike(command.restore) ? command.restore : {})].filter((id) => Object.hasOwn(begun, id)).map((id) => [id, begun[id]])) } : bare;
+    } else if (command.gesture != null && PIPELINE_COMMANDS.includes(command.type) && record) {
+      if (!gestureStarts.has(command.gesture) || command.intent?.phase === "start") {
+        gestureStarts.delete(command.gesture);
+        gestureStarts.set(command.gesture, Object.fromEntries(Object.entries(state.windows).map(([id, win]) => [id, Object.freeze({ ...win.placement })])));
+        if (gestureStarts.size > MAX_GESTURE_STARTS) gestureStarts.delete(gestureStarts.keys().next().value);
+      }
+    }
     if (foreign) foreignCommands.add(command);
     return { command, foreign };
   };
+
+  /** Commands whose data could not be copied (a refusal known before `update` runs: the one copy that was read is the one that failed). */
+  const refusedCommands = new WeakMap();
+  /** Where every window was when a gesture's first command arrived, by gesture token (newest last, at most `MAX_GESTURE_STARTS`). */
+  const gestureStarts = new Map();
 
   /** Commands that carried another manager's window reference (they are copies, so a WeakSet can mark them). */
   const foreignCommands = new WeakSet();
@@ -610,11 +650,13 @@ export const createWindowManager = ({
   const evaluatePrepared = (command, state, options) => {
     if (foreignCommands.has(command)) return reject(state, command, "foreign-reference", options);
     if (unknownLayout(command)) return reject(state, command, "unknown-layout", options);
+    const refused = refusedCommands.get(command);
+    if (refused) return { ...reject(state, command, refused.reason, options, { detail: refused.detail }), events: [{ type: "command/rejected", command: command.type, id: command.id, reason: refused.reason, category: "invalid", detail: refused.detail }] };
     return update(state, command, extensions, options);
   };
 
-  const evaluate = (input, state, options) => {
-    const { command } = prepare(input);
+  const evaluate = (input, state, options, record = false) => {
+    const { command } = prepare(input, state, record);
     return { command, out: evaluatePrepared(command, state, options) };
   };
 
@@ -670,7 +712,7 @@ export const createWindowManager = ({
   const dispatch = (input, options) => {
     guard("dispatch");
     if (disposed) return reject(getState(), input, "disposed", options);
-    const { command, out } = evaluate(input, getState(), options);
+    const { command, out } = evaluate(input, getState(), options, true);
     noteGeometry(command, out);
     const prior = getState();
     if (out.state !== getState()) {
@@ -704,6 +746,7 @@ export const createWindowManager = ({
       }
     }
     noteRules(getState());
+    if (out.ok && command?.gesture != null && GESTURE_PHASES_BACK.includes(command.intent?.phase)) gestureStarts.delete(command.gesture);
     if (out.ok && out.state !== prior && GEOMETRY_COMMANDS.includes(command?.type)) edits.noteForeign(command, out);
     const wm = api;
     for (const effect of out.effects) {
@@ -751,7 +794,7 @@ export const createWindowManager = ({
     const stagedDispatch = (input, extra) => {
       open();
       if (extra !== undefined) throw new TypeError("A staged dispatch takes no options; pass { context } to the transaction or simulate call.");
-      const out = stage.apply(prepare(input).command);
+      const out = stage.apply(prepare(input, stage.state, true).command);
       noteRules(out.state);
       return out;
     };
@@ -981,7 +1024,7 @@ export const createWindowManager = ({
     const pre = [];
     for (const entry of rebuilt) {
       if (!entry.ignored) pre.push(reached);
-      reached = replay(reached, stepCommands(entry), extensions, { extensionData: registry });
+      reached = replay(reached, stepCommands(entry), withPipeline);
     }
     // The state the rebuilt tail reaches is the live one (same value); it is kept as the present, so a cancel gives back the very state the session started from.
     let present = reached;
@@ -1006,6 +1049,7 @@ export const createWindowManager = ({
   const supersede = () => {
     edits.closeAll("superseded");
     lastGeometry.clear();
+    gestureStarts.clear();
   };
 
   const edits = createEditSessions({ getState, dispatch: (command) => dispatch(command), labels: gestureLabels, settle: settleRun, ended: (token) => runs.delete(token) });
@@ -1084,10 +1128,14 @@ export const createWindowManager = ({
       setExtensionData: (namespace, value, meta) => dispatch({ type: "extension/set", namespace, value, ...metaOf(meta) }),
       /** Drop a namespace's data. */
       removeExtensionData: (namespace, meta) => dispatch({ type: "extension/remove", namespace, ...metaOf(meta) }),
-      /** A namespace's value (`undefined` when there is none), or with no argument the whole slot. Read-only: change it with `setExtensionData`. */
+      /**
+       * A namespace's value (`undefined` when there is none), or with no argument `{ [namespace]: value }` for the whole slot.
+       * Always a deep-frozen copy, never the live state: change data with `setExtensionData`.
+       */
       extensionData: (namespace) => {
         const slot = hooks.getState().extensions ?? {};
-        return namespace === undefined ? slot : Object.hasOwn(slot, namespace) ? slot[namespace] : undefined;
+        if (namespace !== undefined) return Object.hasOwn(slot, namespace) ? frozenCopy(slot[namespace].value) : undefined;
+        return Object.freeze(Object.fromEntries(Object.entries(slot).map(([name, envelope]) => [name, frozenCopy(envelope.value)])));
       },
       /** Add one rule: `addRule(rule, { index? })`. On success the result also has `id` and the rule's `handle`. */
       addRule: (rule, options = {}) => {

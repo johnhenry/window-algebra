@@ -80,10 +80,13 @@ export type RejectionReason =
   | "invalid-namespace"
   | "invalid-extension-data"
   | "future-extension-version"
+  | "limit-exceeded"
+  | "invalid-window-data"
+  | "invalid-restore"
   | "disposed";
 
 /** Why `wm.load` (or `migrate`) refused a state. */
-export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path" | "invalid-extension-data" | "future-extension-version";
+export type LoadRejectionReason = "invalid-json" | "invalid-state" | "future-version" | "no-migration-path" | "invalid-extension-data" | "future-extension-version" | "limit-exceeded";
 
 export interface CommandRejected {
   type: "command/rejected";
@@ -405,9 +408,9 @@ export interface StateLoadRejected {
   type: "state/load-rejected";
   reason: LoadRejectionReason;
   version?: number;
-  /** Set for the two extension-data reasons: `"invalid"`. */
+  /** Set for the extension-data reasons (`invalid-state` for a malformed slot, `invalid-extension-data`, `future-extension-version`, `limit-exceeded`): `"invalid"`. */
   category?: "invalid";
-  /** Set for the two extension-data reasons: `{ namespace, ... }` (`reason`, `version`, `supported`, and what a registration's `validate` gave). */
+  /** Set for the extension-data reasons: `{ namespace, reason?, ... }` (`reason`, `version`, `supported`, and what a registration's `validate` gave). */
   detail?: Record<string, unknown>;
 }
 

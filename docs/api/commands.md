@@ -881,11 +881,11 @@ The slot behind these two commands is described in [Extension data](./extensions
 { type: "extension/set", namespace, value, version? }
 ```
 
-Stores `value` (plain JSON, copied) under `namespace` in `state.extensions`. `namespace` is a non-empty string of at most 128 characters that is not an `Object.prototype` key (`__proto__`, `constructor`, ...). `value` is `null`, a boolean, a finite number, a string, an array or a plain object of those, at most 64 deep and `MAX_EXTENSION_BYTES` (262144) as JSON; `undefined`, functions, `Date`s, `Map`s, cycles and an own `__proto__` key are refused. `version` is the schema version of the value (a non-negative integer) and goes to `state.extensionVersions`; a manager with an [`extensionData` registration](./extensions.md#registration) for the namespace validates the value against it first and stamps the registration's own `version`. Setting an equal value is `unchanged`.
+Stores `value` (plain JSON) under `namespace` in `state.extensions` as the envelope `{ version, value }`, replacing any earlier one. `namespace` is a non-empty string of at most 128 characters that is not an `Object.prototype` key (`__proto__`, `constructor`, ...). `value` is `null`, a boolean, a finite number, a string, an array or a plain object of those, at most 64 deep and `MAX_EXTENSION_BYTES` (262144) as JSON; `undefined`, functions, `Date`s, `Map`s, cycles and an own `__proto__` key are refused. The value is checked and copied in one pass, and that deep-frozen copy is what is stored (and, through the manager, logged). `version` is the schema version of the value (a non-negative integer, default 0) and is the envelope's `version`. The **manager** stamps it before the command is logged: a manager with an [`extensionData` registration](./extensions.md#registration) for the namespace validates the value against it first and stamps the registration's own `version`; any other namespace is stamped 0, whatever `version` the caller sent. A bare `update` takes `version` as given (what a replay of the logged command does). Setting what is already there (equal value, same version) is `unchanged`: no event. The slot holds at most 64 namespaces and 2 MB.
 
 - **Events:** `extension/changed { namespace }`.
 - **Effects:** none.
-- **Rejections:** `invalid-namespace`, `invalid-extension-data` (`category` invalid; `detail: { namespace, reason, ... }`: `reason` is `not-json`, `too-deep`, `too-large`, `bad-version`, or what a registration's `validate` said).
+- **Rejections:** `invalid-namespace`, `invalid-extension-data` (`category` invalid; `detail: { namespace, reason, ... }`: `reason` is `not-json`, `too-deep`, `too-large`, `bad-version`, or what a registration's `validate` said), `limit-exceeded` (`detail: { namespace, limit: "namespaces" | "bytes", max }`).
 
 ### `extension/remove`
 
@@ -893,7 +893,7 @@ Stores `value` (plain JSON, copied) under `namespace` in `state.extensions`. `na
 { type: "extension/remove", namespace }
 ```
 
-Drops the namespace's value and its recorded version. Removing a namespace that has no value is `unchanged`.
+Drops the namespace's envelope (value and version). Removing a namespace that has no value is `unchanged`.
 
 - **Events:** `extension/changed { namespace }`.
 - **Effects:** none.

@@ -412,10 +412,14 @@ export interface State {
   urgent: string[];
   /** Counter behind generated rule ids (`rule-<n>`). It only goes up, so a removed rule's generated id is never reused. */
   ruleSeq: number;
-  /** The extension-data slot: plain JSON a package keeps under its own namespace (see `extension/set`). Unknown namespaces are kept as they are. */
-  extensions: Record<string, JSONValue>;
-  /** The schema version each extension value was written at (absent: 0); what a registered `migrate` is called with. */
-  extensionVersions: Record<string, number>;
+  /** The extension-data slot: one `{ version, value }` envelope per namespace (see `extension/set`). Unknown namespaces are kept as they are. */
+  extensions: Record<string, ExtensionEnvelope>;
+}
+
+/** One namespace of the extension-data slot: the data and the schema version it was written at (0 when no registration stamped one; what a registered `migrate` is called with). */
+export interface ExtensionEnvelope {
+  readonly version: number;
+  readonly value: JSONValue;
 }
 
 /** Plain, serializable data: what the extension-data slot holds. */

@@ -47,7 +47,7 @@ assert.deepEqual(up.state.outputs[DEFAULT_OUTPUT].workspaces, ["main"]);
 assert.ok(update(up.state, { type: "window/create", id: "x" }).state.windows.x); // and it works
 assert.equal(up.state.ruleSeq, 0); // 2 -> 3 backfilled the rule-id counter
 assert.deepEqual(up.state.extensions, {}); // 3 -> 4 backfilled the (empty) extension-data slot
-assert.deepEqual(up.state.extensionVersions, {});
+assert.equal("extensionVersions" in up.state, false);
 assert.deepEqual(Object.keys(MIGRATIONS).map(Number), [0, 1, 2, 3]);
 
 // A current state passes through as the same reference.

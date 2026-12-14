@@ -23,7 +23,8 @@ import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
 import { finish, reject, edit } from "./outcome.mjs";
 import { validIntent } from "./gesture.mjs";
-import { validNamespace, jsonProblem, copyJSON, createExtensionData } from "./extension-data.mjs";
+import { validNamespace, snapshotJSON, limitProblem, createExtensionData, errorFor } from "./extension-data.mjs";
+import { same } from "./diff.mjs";
 
 const RENDER = Object.freeze({ type: "render" });
 
@@ -36,6 +37,9 @@ const rejected = (state, command, reason) =>
 /** A refusal that names its category and detail (see `finish`); `category` is `invalid`. */
 const refused = (state, command, reason, detail) =>
   result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason, category: "invalid", detail }]);
+
+/** The extension slot of a state, or `{}` when it is not an object (a state that skipped validation: a string is never spread). */
+const slotOf = (state) => (state.extensions !== null && typeof state.extensions === "object" && !Array.isArray(state.extensions) ? state.extensions : {});
 
 const without = (list, id) => list.filter((item) => item !== id);
 
@@ -608,13 +612,19 @@ const handlers = {
     return result(next, [{ type: "window/status-changed", id: win.id, status: "normal", previous: "popped-out" }], [RENDER]);
   },
 
-  /** Set (or, with `data: undefined`, clear) a window's `data`: the opaque payload `window/create` takes. */
+  /**
+   * Set (or, with `data: undefined`, clear) a window's `data`: the opaque payload `window/create` takes. Here it must be plain
+   * JSON (the same rules, size cap and one-pass copy as extension data), so a state stays serializable; an equal value changes nothing.
+   */
   "window/set-data"(state, command) {
     const win = state.windows[command.id];
     if (!win) return rejected(state, command, "unknown-window");
-    const { data: _old, ...rest } = win;
-    const next = { ...state, windows: { ...state.windows, [win.id]: command.data === undefined ? rest : { ...rest, data: command.data } } };
-    return result(next, [{ type: "window/data-changed", id: win.id }]);
+    const { data: old, ...rest } = win;
+    if (command.data === undefined) return Object.hasOwn(win, "data") ? result({ ...state, windows: { ...state.windows, [win.id]: rest } }, [{ type: "window/data-changed", id: win.id }]) : result(state);
+    const checked = snapshotJSON(command.data);
+    if (!checked.ok) return refused(state, command, "invalid-window-data", { id: win.id, ...checked.problem });
+    if (Object.hasOwn(win, "data") && same(old, checked.value)) return result(state);
+    return result({ ...state, windows: { ...state.windows, [win.id]: { ...rest, data: checked.value } } }, [{ type: "window/data-changed", id: win.id }]);
   },
 
   "window/set-title"(state, command) {
@@ -1201,31 +1211,33 @@ const handlers = {
   },
 
   /**
-   * Store plain JSON under `namespace` in `state.extensions` (`{ namespace, value, version? }`); `version` is the schema
-   * version of the value, kept in `state.extensionVersions` for a registered `migrate` (a manager with a registration for
-   * the namespace validates the value and stamps its own version). Never touches rules, config or windows.
+   * Store plain JSON under `namespace` in `state.extensions` as the envelope `{ version, value }` (`{ namespace, value,
+   * version? }`; `version` is the schema version of the value, 0 when absent, kept for a registered `migrate`: a manager with a
+   * registration for the namespace validates the value and stamps its own version, one without ignores a caller's). The value is
+   * checked and copied in one pass and that copy is what is stored. Setting what is already there changes nothing (no event). Never
+   * touches rules, config or windows; the slot holds at most 64 namespaces and 2 MB (`limit-exceeded`).
    */
   "extension/set"(state, command) {
-    const { namespace, value, version } = command;
+    const { namespace, value, version = 0 } = command;
     if (!validNamespace(namespace)) return refused(state, command, "invalid-namespace", { namespace: typeof namespace === "string" ? namespace : String(namespace) });
-    if (version !== undefined && !(Number.isInteger(version) && version >= 0)) return refused(state, command, "invalid-extension-data", { namespace, reason: "bad-version" });
-    const problem = jsonProblem(value);
-    if (problem) return refused(state, command, "invalid-extension-data", { namespace, ...problem });
-    const extensionVersions = { ...(state.extensionVersions ?? {}) };
-    if (version === undefined || version === 0) delete extensionVersions[namespace];
-    else extensionVersions[namespace] = version;
-    const next = { ...state, extensions: { ...(state.extensions ?? {}), [namespace]: copyJSON(value) }, extensionVersions };
-    return result(next, [{ type: "extension/changed", namespace }]);
+    if (!(Number.isInteger(version) && version >= 0)) return refused(state, command, "invalid-extension-data", { namespace, reason: "bad-version" });
+    const checked = snapshotJSON(value);
+    if (!checked.ok) return refused(state, command, "invalid-extension-data", { namespace, ...checked.problem });
+    const slot = slotOf(state);
+    const held = Object.hasOwn(slot, namespace) ? slot[namespace] : undefined;
+    if (held && held.version === version && same(held.value, checked.value)) return result(state);
+    const over = limitProblem(slot, namespace, checked.bytes);
+    if (over) return refused(state, command, over.reason, over.detail);
+    return result({ ...state, extensions: { ...slot, [namespace]: { version, value: checked.value } } }, [{ type: "extension/changed", namespace }]);
   },
 
-  /** Drop a namespace's value and version. Removing what is not there changes nothing. */
+  /** Drop a namespace's envelope. Removing what is not there changes nothing. */
   "extension/remove"(state, command) {
     const { namespace } = command;
     if (!validNamespace(namespace)) return refused(state, command, "invalid-namespace", { namespace: typeof namespace === "string" ? namespace : String(namespace) });
-    if (!Object.hasOwn(state.extensions ?? {}, namespace)) return result(state);
-    const { [namespace]: _value, ...extensions } = state.extensions;
-    const { [namespace]: _version, ...extensionVersions } = state.extensionVersions ?? {};
-    return result({ ...state, extensions, extensionVersions }, [{ type: "extension/changed", namespace }]);
+    if (!Object.hasOwn(slotOf(state), namespace)) return result(state);
+    const { [namespace]: _gone, ...extensions } = state.extensions;
+    return result({ ...state, extensions }, [{ type: "extension/changed", namespace }]);
   },
 
   /** Shallow patch; plain-object values (drag, defaultPlacement) merge one level deep. */
@@ -1542,12 +1554,26 @@ export const update = (state, command, extensions, options) => {
     try {
       const out = handler(state, command);
       if (out === null || typeof out !== "object" || out.state === null || typeof out.state !== "object") throw new TypeError("handler result");
-      return finish(state, command, policed(state, out, extensions, command), options);
+      return finish(state, command, joint(state, policed(state, out, extensions, command), extensions, command), options);
     } catch {
       return reject(state, command, "handler-threw", options);
     }
   }
-  return finish(state, command, policed(state, handlers[command.type](state, command), extensions, command), options);
+  return finish(state, command, joint(state, policed(state, handlers[command.type](state, command), extensions, command), extensions, command), options);
+};
+
+/**
+ * The key under which the geometry policy pipeline puts its joint check in the extensions map (a symbol, so it is never a
+ * command type): `update` calls it after every accepted command (and after continuous rule policies have run), and it may
+ * turn the result into a rejection. See `createGeometryPipeline`.
+ */
+export const JOINT = Symbol.for("window-algebra.joint");
+
+/** Give the pipeline's joint check (`extensions[JOINT]`) the finished command; a throw is the policy's `policy-threw` handled inside it. */
+const joint = (before, out, extensions, command) => {
+  const check = extensions?.[JOINT];
+  if (check === undefined || quiet > 0 || out.state === before || out.events?.some((event) => event.type === "command/rejected")) return out;
+  return check(before, out, command) ?? out;
 };
 
 /**
@@ -1590,10 +1616,12 @@ export const reduce = (state, command, extensions) => update(state, command, ext
 export const replay = (state, commands, extensions, options) => {
   const migrated = migrate(state);
   let start = migrated.ok ? migrated.state : state;
-  // Registered extension data is brought to its version too; a start that cannot be prepared is replayed as given.
+  // Registered extension data is brought to its version too. A start that cannot be prepared (a bad or newer payload, a
+  // malformed slot) is refused with a `WindowAlgebraError` (`reason`, `category`, `detail`), never replayed as given.
   if (migrated.ok && options?.extensionData !== undefined) {
     const prepared = createExtensionData(options.extensionData).prepare(start);
-    if (prepared.ok) start = prepared.state;
+    if (!prepared.ok) throw errorFor("replay()", prepared);
+    start = prepared.state;
   }
   return commands.reduce((acc, cmd) => reduce(acc, cmd, extensions), start);
 };

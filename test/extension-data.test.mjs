@@ -14,6 +14,7 @@ import {
   COMMANDS,
   STATE_VERSION,
   MAX_EXTENSION_BYTES,
+  WindowAlgebraError,
 } from "../src/index.mjs";
 import * as explain from "../src/explain.mjs";
 
@@ -23,12 +24,12 @@ const run = (state, ...commands) => commands.reduce((s, c) => update(s, c).state
 const reasonOf = (out) => out.events.find((e) => e.type === "command/rejected");
 
 describe("the slot in state", () => {
-  test("STATE_VERSION is 4 and a new state has an empty slot and no versions", () => {
+  test("STATE_VERSION is 4 and a new state has an empty slot (and no parallel versions map)", () => {
     assert.equal(STATE_VERSION, 4);
     const state = createState();
     assert.equal(state.version, 4);
     assert.deepEqual(state.extensions, {});
-    assert.deepEqual(state.extensionVersions, {});
+    assert.equal("extensionVersions" in state, false);
   });
 
   test("the commands are in COMMANDS", () => {
@@ -38,8 +39,8 @@ describe("the slot in state", () => {
   test("createState({ extensions }) seeds and copies the data", () => {
     const given = { [NS]: links };
     const state = createState({ extensions: given });
-    assert.deepEqual(state.extensions, { [NS]: links });
-    assert.notEqual(state.extensions[NS], given[NS], "a copy: later mutation of the argument does not reach the state");
+    assert.deepEqual(state.extensions, { [NS]: { version: 0, value: links } });
+    assert.notEqual(state.extensions[NS].value, given[NS], "a copy: later mutation of the argument does not reach the state");
     assert.throws(() => createState({ extensions: { [NS]: undefined } }), TypeError);
     assert.throws(() => createState({ extensions: { "": 1 } }), TypeError);
   });
@@ -51,7 +52,7 @@ describe("extension/set and extension/remove", () => {
     const out = update(state, { type: "extension/set", namespace: NS, value: links });
     assert.equal(out.ok, true);
     assert.equal(out.outcome, "applied");
-    assert.deepEqual(out.state.extensions[NS], links);
+    assert.deepEqual(out.state.extensions[NS], { version: 0, value: links });
     assert.deepEqual(out.events, [{ type: "extension/changed", namespace: NS }]);
     assert.equal(out.edits.length, 0);
     const again = update(out.state, { type: "extension/set", namespace: NS, value: { links: [{ a: "x", b: "y" }] } });
@@ -63,14 +64,14 @@ describe("extension/set and extension/remove", () => {
     const value = { n: [1] };
     const { state } = update(createState(), { type: "extension/set", namespace: NS, value });
     value.n.push(2);
-    assert.deepEqual(state.extensions[NS], { n: [1] });
+    assert.deepEqual(state.extensions[NS].value, { n: [1] });
   });
 
   test("any JSON value is accepted, including null, 0, false and an empty string", () => {
     for (const value of [null, 0, false, "", [], {}, 1.5, "text", [{ a: [null] }]]) {
       const out = update(createState(), { type: "extension/set", namespace: NS, value });
       assert.equal(out.ok, true, JSON.stringify(value));
-      assert.deepEqual(out.state.extensions[NS], value);
+      assert.deepEqual(out.state.extensions[NS], { version: 0, value });
     }
   });
 
@@ -112,11 +113,10 @@ describe("extension/set and extension/remove", () => {
 
   test("remove drops the value and its version; removing nothing is unchanged", () => {
     const set = update(createState(), { type: "extension/set", namespace: NS, value: links, version: 2 });
-    assert.equal(set.state.extensionVersions[NS], 2);
+    assert.deepEqual(set.state.extensions[NS], { version: 2, value: links });
     const out = update(set.state, { type: "extension/remove", namespace: NS });
     assert.equal(out.outcome, "applied");
     assert.deepEqual(out.state.extensions, {});
-    assert.deepEqual(out.state.extensionVersions, {});
     assert.deepEqual(out.events, [{ type: "extension/changed", namespace: NS }]);
     assert.equal(update(out.state, { type: "extension/remove", namespace: NS }).outcome, "unchanged");
     assert.equal(update(createState(), { type: "extension/remove", namespace: 7 }).reason, "invalid-namespace");
@@ -131,14 +131,14 @@ describe("extension/set and extension/remove", () => {
   test("other namespaces are not touched", () => {
     const state = run(createState(), { type: "extension/set", namespace: "a", value: 1 }, { type: "extension/set", namespace: "b", value: 2 });
     const out = update(state, { type: "extension/set", namespace: "a", value: 3 });
-    assert.deepEqual(out.state.extensions, { a: 3, b: 2 });
+    assert.deepEqual(out.state.extensions, { a: { version: 0, value: 3 }, b: { version: 0, value: 2 } });
     assert.equal(out.state.extensions.b, state.extensions.b);
   });
 
   test("a state migrated from before the slot (no extensions key) still takes extension/set", () => {
-    const { extensions: _e, extensionVersions: _v, ...bare } = createState();
+    const { extensions: _e, ...bare } = createState();
     const out = update(bare, { type: "extension/set", namespace: NS, value: 1 });
-    assert.deepEqual(out.state.extensions, { [NS]: 1 });
+    assert.deepEqual(out.state.extensions, { [NS]: { version: 0, value: 1 } });
   });
 });
 
@@ -221,7 +221,7 @@ describe("history, log, replay and gestures", () => {
   test("batch applies extension commands", () => {
     const out = batch(createState(), [{ type: "extension/set", namespace: "a", value: 1 }, { type: "extension/set", namespace: "b", value: 2 }]);
     assert.equal(out.ok, true);
-    assert.deepEqual(out.state.extensions, { a: 1, b: 2 });
+    assert.deepEqual(out.state.extensions, { a: { version: 0, value: 1 }, b: { version: 0, value: 2 } });
   });
 });
 
@@ -296,15 +296,15 @@ describe("the manager API", () => {
 });
 
 describe("snapshot, serialize, diffStates, explain", () => {
-  test("the slot (and its versions) is in snapshot and serialize, and survives a round trip", () => {
+  test("the slot (envelopes, with their versions) is in snapshot and serialize, and survives a round trip", () => {
     const wm = createWindowManager();
     wm.setExtensionData(NS, links);
     wm.setExtensionData("unknown/ns", { keep: true });
-    assert.deepEqual(wm.snapshot().extensions, { [NS]: links, "unknown/ns": { keep: true } });
+    assert.deepEqual(wm.snapshot().extensions, { [NS]: { version: 0, value: links }, "unknown/ns": { version: 0, value: { keep: true } } });
     const other = createWindowManager();
     assert.equal(other.restoreState(wm.serialize()).ok, true);
     assert.deepEqual(other.extensionData(), wm.extensionData());
-    assert.deepEqual(other.state.extensionVersions, wm.state.extensionVersions);
+    assert.deepEqual(other.state.extensions, wm.state.extensions);
     assert.deepEqual(snapshot(wm.state).extensions, wm.state.extensions);
   });
 
@@ -341,7 +341,7 @@ describe("snapshot, serialize, diffStates, explain", () => {
 describe("migration 3 to 4", () => {
   test("a version 3 state gets an empty slot and compares equal to a fresh state", () => {
     const fresh = createState({ workspaces: ["main"] });
-    const { extensions: _e, extensionVersions: _v, ...rest } = fresh;
+    const { extensions: _e, ...rest } = fresh;
     const v3 = { ...rest, version: 3 };
     const out = migrate(v3);
     assert.equal(out.ok, true);
@@ -349,9 +349,10 @@ describe("migration 3 to 4", () => {
     assert.deepEqual(out.state, fresh);
   });
 
-  test("a version 3 state that happens to carry extension data keeps it", () => {
-    const out = migrate({ ...createState(), version: 3, extensions: { x: 1 } });
-    assert.deepEqual(out.state.extensions, { x: 1 });
+  test("a version 3 state never had a slot: whatever extensions it carries is not ours and is dropped", () => {
+    const out = migrate({ ...createState(), version: 3, extensions: { x: 1 }, extensionVersions: { x: 2 } });
+    assert.deepEqual(out.state.extensions, {});
+    assert.equal("extensionVersions" in out.state, false);
   });
 
   test("a version 5 state (from a later build) is refused as future-version; the manager keeps its state", () => {
@@ -367,7 +368,7 @@ describe("migration 3 to 4", () => {
   });
 
   test("a state saved before the slot loads with it empty", () => {
-    const { extensions: _e, extensionVersions: _v, ...rest } = createState();
+    const { extensions: _e, ...rest } = createState();
     const wm = createWindowManager();
     assert.equal(wm.restoreState({ ...rest, version: 3 }).ok, true);
     assert.deepEqual(wm.extensionData(), {});
@@ -383,7 +384,7 @@ describe("registration: validate, migrate and versions", () => {
       ...extra,
     },
   });
-  const withData = (data, version) => ({ ...createState(), extensions: { [NS]: data }, ...(version === undefined ? {} : { extensionVersions: { [NS]: version } }) });
+  const withData = (data, version = 0) => ({ ...createState(), extensions: { [NS]: { version, value: data } } });
 
   test("construction rejects a malformed registration (programmer error)", () => {
     for (const bad of [null, [], "x", { [NS]: null }, { [NS]: {} }, { [NS]: { version: -1, validate() {} } }, { [NS]: { version: 1.5, validate() {} } }, { [NS]: { version: 1 } }, { [NS]: { version: 1, validate() {}, migrate: 3 } }, { "": { version: 1, validate() {} } }]) {
@@ -395,7 +396,7 @@ describe("registration: validate, migrate and versions", () => {
     const wm = createWindowManager({ extensionData: registration() });
     const ok = wm.setExtensionData(NS, links);
     assert.equal(ok.ok, true);
-    assert.equal(wm.state.extensionVersions[NS], 2);
+    assert.equal(wm.state.extensions[NS].version, 2);
     const bad = wm.setExtensionData(NS, { nope: 1 });
     assert.equal(bad.ok, false);
     assert.equal(bad.reason, "invalid-extension-data");
@@ -428,7 +429,7 @@ describe("registration: validate, migrate and versions", () => {
     const out = wm.restoreState(withData({ pairs: [{ a: 1 }] }, 1));
     assert.equal(out.ok, true);
     assert.deepEqual(wm.extensionData(NS), { links: [{ a: 1 }] });
-    assert.equal(wm.state.extensionVersions[NS], 2);
+    assert.equal(wm.state.extensions[NS].version, 2);
   });
 
   test("data with no recorded version is version 0", () => {
@@ -484,24 +485,24 @@ describe("registration: validate, migrate and versions", () => {
 
   test("unknown namespaces round-trip verbatim, with their version, and are not validated", () => {
     const wm = createWindowManager({ extensionData: registration() });
-    const state = { ...createState(), extensions: { "other/ns": { weird: [1, { z: null }] } }, extensionVersions: { "other/ns": 9 } };
+    const state = { ...createState(), extensions: { "other/ns": { version: 9, value: { weird: [1, { z: null }] } } } };
     assert.equal(wm.restoreState(JSON.stringify(state)).ok, true);
     assert.deepEqual(wm.extensionData("other/ns"), { weird: [1, { z: null }] });
-    assert.equal(wm.state.extensionVersions["other/ns"], 9);
+    assert.equal(wm.state.extensions["other/ns"].version, 9);
     assert.deepEqual(JSON.parse(wm.serialize()).extensions, state.extensions);
   });
 
   test("createWindowManager({ state }) migrates and validates the given state; a bad one throws a TypeError", () => {
     const wm = createWindowManager({ extensionData: registration(), state: withData({ pairs: [] }, 1) });
     assert.deepEqual(wm.extensionData(NS), { links: [] });
-    assert.equal(wm.origin.extensionVersions[NS], 2);
+    assert.equal(wm.origin.extensions[NS].version, 2);
     assert.throws(() => createWindowManager({ extensionData: registration(), state: withData({ broken: 1 }, 2) }), /invalid-extension-data/);
-    assert.throws(() => createWindowManager({ extensionData: registration(), state: withData(links, 7) }), /future-extension-version/);
+    assert.throws(() => createWindowManager({ extensionData: registration(), state: withData(links, 7) }), (error) => error instanceof WindowAlgebraError && error instanceof TypeError && error.reason === "future-extension-version" && error.category === "invalid" && error.detail.namespace === NS);
   });
 
   test("createState({ extensions, extensionData }) validates registered namespaces and stamps the version", () => {
     const state = createState({ extensions: { [NS]: links }, extensionData: registration() });
-    assert.equal(state.extensionVersions[NS], 2);
+    assert.deepEqual(state.extensions[NS], { version: 2, value: links });
     assert.throws(() => createState({ extensions: { [NS]: { nope: 1 } }, extensionData: registration() }), /invalid-extension-data/);
   });
 
@@ -517,12 +518,12 @@ describe("registration: validate, migrate and versions", () => {
   test("replay migrates and validates the starting state's registered data (pure replay takes the registration as an option)", () => {
     const start = withData({ pairs: [{ a: 1 }] }, 1);
     const end = replay(start, [{ type: "extension/set", namespace: "o", value: 1 }], undefined, { extensionData: registration() });
-    assert.deepEqual(end.extensions[NS], { links: [{ a: 1 }] });
-    assert.equal(end.extensionVersions[NS], 2);
-    assert.equal(end.extensions.o, 1);
-    // a start that cannot be prepared is replayed as given, like a state migrate refuses
+    assert.deepEqual(end.extensions[NS], { version: 2, value: { links: [{ a: 1 }] } });
+    assert.deepEqual(end.extensions.o, { version: 0, value: 1 });
+    // a start that cannot be prepared is refused (a WindowAlgebraError), never replayed as given
     const bad = withData({ broken: 1 }, 2);
-    assert.deepEqual(replay(bad, [], undefined, { extensionData: registration() }).extensions[NS], { broken: 1 });
+    assert.throws(() => replay(bad, [], undefined, { extensionData: registration() }), (e) => e instanceof WindowAlgebraError && e.reason === "invalid-extension-data" && e.detail.namespace === NS);
+    assert.throws(() => replay(withData(links, 9), [], undefined, { extensionData: registration() }), (e) => e.reason === "future-extension-version");
   });
 
   test("the manager's log still replays to its state when data is registered", () => {
@@ -537,7 +538,7 @@ describe("registration: validate, migrate and versions", () => {
     const wm = createWindowManager({ extensionData: registration() });
     assert.equal(wm.dispatch({ type: "extension/set", namespace: NS, value: 5 }).reason, "invalid-extension-data");
     assert.equal(wm.dispatch({ type: "extension/set", namespace: NS, value: links, version: 99 }).ok, true);
-    assert.equal(wm.state.extensionVersions[NS], 2, "the registered version wins over a claimed one");
+    assert.equal(wm.state.extensions[NS].version, 2, "the registered version wins over a claimed one");
   });
 
   test("registration objects are read once: later mutation of the option does not change behaviour", () => {

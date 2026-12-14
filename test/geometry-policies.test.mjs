@@ -257,7 +257,7 @@ describe("what a policy is told", () => {
   test("a cancel is never second-guessed: the window goes back exactly, and no policy is consulted", () => {
     const { seen, policy } = spy();
     const cancel = createGestureIntent({ kind: "move", phase: "cancel", origin: A.placement });
-    const out = run([policy, bounds(), grid(30)], { type: "window/move", id: "a", x: 101, y: 99, intent: cancel });
+    const out = run([policy, bounds(), grid(30)], { type: "window/move", id: "a", x: 101, y: 99, gestureStart: { a: { x: 101, y: 99 } }, intent: cancel });
     assert.equal(seen.length, 0);
     assert.deepEqual([place(out.state).x, place(out.state).y], [101, 99]);
     assert.equal(out.policies.bypassed, "cancel");

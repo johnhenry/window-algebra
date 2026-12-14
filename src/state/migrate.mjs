@@ -108,10 +108,10 @@ export const MIGRATIONS = {
     });
     return { ...state, version: 3, ruleSeq: state.ruleSeq ?? seq, ...(state.config ? { config: { ...state.config, rules } } : {}) };
   },
-  // 3 → 4: the extension-data slot. `extensions` (namespace → plain JSON) and `extensionVersions` (the schema version each
-  // value was written at) start empty; nothing else changes. A state from this build is refused by 0.2.x (its version is
-  // above 3), which is the intended safety: an older build would silently drop the slot.
-  3: (state) => ({ ...state, version: 4, extensions: state.extensions ?? {}, extensionVersions: state.extensionVersions ?? {} }),
+  // 3 → 4: the extension-data slot. `extensions` (namespace → `{ version, value }`) starts empty; nothing else changes. A 3 never
+  // had a slot, so any `extensions` it happens to carry is not ours and is dropped. A state from this build is refused by 0.2.x
+  // (its version is above 3), which is the intended safety: an older build would silently drop the slot.
+  3: ({ extensionVersions: _stray, ...state }) => ({ ...state, version: 4, extensions: {} }),
 };
 
 /**

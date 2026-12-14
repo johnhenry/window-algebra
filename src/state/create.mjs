@@ -2,7 +2,7 @@
  * The logical (intent) state of the windowing world. Plain, serializable data.
  */
 import { validRules, assignRuleIds } from "./rules.mjs";
-import { validNamespace, jsonProblem, copyJSON, createExtensionData } from "./extension-data.mjs";
+import { createExtensionData, slotProblem, validNamespace, errorFor, WindowAlgebraError } from "./extension-data.mjs";
 
 /** Stacking layers, bottom to top. Ordering within a layer lives in `state.stack`. */
 export const LAYERS = Object.freeze(["background", "normal", "top", "modal", "popover", "notification", "system"]);
@@ -184,28 +184,30 @@ export const createState = ({ workspaces = ["main"], layout, config = {}, extens
     lastScratchpad: null,
     /** Ids of windows currently marked urgent, oldest first. */
     urgent: [],
-    /** Extension data, `{ [namespace]: JSONValue }`: plain data a package keeps in the state (see `state/extension-data.mjs`). */
-    extensions: slot.extensions,
-    /** The schema version each extension value was written at (absent: 0). */
-    extensionVersions: slot.extensionVersions,
+    /** Extension data, `{ [namespace]: { version, value } }`: plain data a package keeps in the state (see `state/extension-data.mjs`). */
+    extensions: slot,
   };
 };
 
-/** The slot for `createState({ extensions, extensionData })`: copied, checked, and stamped for registered namespaces. */
+/**
+ * The slot for `createState({ extensions, extensionData })`: each value checked and copied once (the copy that was checked is the copy
+ * kept), wrapped in its `{ version, value }` envelope (the registration's version, else 0), and the slot as a whole held to its
+ * limits. A refusal throws `WindowAlgebraError` (a `TypeError` with `reason`, `category`, `detail`).
+ */
 const seedExtensions = (given, registrations) => {
-  if (given === undefined) return { extensions: {}, extensionVersions: {} };
+  if (given === undefined) return {};
   if (given === null || typeof given !== "object" || Array.isArray(given)) throw new TypeError("createState(): extensions must be an object keyed by namespace.");
-  const registry = registrations === undefined ? undefined : createExtensionData(registrations);
-  const extensions = {};
-  const extensionVersions = {};
+  const registry = createExtensionData(registrations);
+  const slot = {};
   for (const [namespace, value] of Object.entries(given)) {
-    if (!validNamespace(namespace)) throw new TypeError(`createState(): "${namespace}" is not a valid extension namespace.`);
-    const verdict = registry?.has(namespace) ? registry.check(namespace, value) : { ok: jsonProblem(value) === undefined, reason: "invalid-extension-data", detail: jsonProblem(value) };
-    if (!verdict.ok) throw new TypeError(`createState(): extensions["${namespace}"]: ${verdict.reason}${verdict.detail?.reason ? ` (${verdict.detail.reason})` : ""}.`);
-    extensions[namespace] = copyJSON(value);
-    if (verdict.version) extensionVersions[namespace] = verdict.version;
+    if (!validNamespace(namespace)) throw new WindowAlgebraError(`createState(): "${namespace}" is not a valid extension namespace.`, { reason: "invalid-namespace", detail: { namespace } });
+    const checked = registry.check(namespace, value);
+    if (!checked.ok) throw errorFor(`createState(): extensions["${namespace}"]`, checked);
+    slot[namespace] = { version: checked.version, value: checked.value };
   }
-  return { extensions, extensionVersions };
+  const problem = slotProblem(slot);
+  if (problem) throw errorFor("createState(): extensions", problem);
+  return slot;
 };
 
 /** Ids and canonical form for a rule list given to `createState` (the same as `rules/set`; a malformed list throws). */

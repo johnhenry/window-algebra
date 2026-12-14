@@ -195,15 +195,15 @@ describe("checkAll", () => {
     assert.deepEqual(out.policies.refusedBypass, ["links"]);
   });
 
-  test("it runs for resize and detach too, and not for a cancel/restore", () => {
+  test("it runs for resize and detach too, and for a cancel/restore (kind \"other\"), whose rects are checked too", () => {
     const calls = [];
     const probe = { name: "p", kind: "requirement", checkAll: (ctx) => (calls.push(ctx.kind), true) };
     run([probe], { type: "window/resize", id: "a", width: 150 });
     const tiled = update(createState(), { type: "window/create", id: "t" }).state;
     run([probe], { type: "window/detach", id: "t" }, tiled);
     assert.deepEqual(calls, ["resize", "detach"]);
-    run([probe], { type: "window/resize", id: "a", width: 150, intent: { kind: "resize", phase: "cancel", source: "programmatic" } });
-    assert.deepEqual(calls, ["resize", "detach"]);
+    run([probe], { type: "window/resize", id: "a", width: 150, gestureStart: { a: { width: 150 } }, intent: { kind: "resize", phase: "cancel", source: "programmatic" } });
+    assert.deepEqual(calls, ["resize", "detach", "other"]);
   });
 
   test("in the manager: the rejection leaves state, history and log alone, and a replay agrees", () => {
@@ -248,7 +248,7 @@ describe("checkAll", () => {
       name: "reads",
       kind: "requirement",
       checkAll: (ctx) => {
-        const links = ctx.state.extensions[NS]?.pairs ?? [];
+        const links = ctx.state.extensions[NS]?.value.pairs ?? [];
         return links.every(([x, y]) => !(x in ctx.proposal && y in ctx.proposal) || ctx.proposal[x].x === ctx.proposal[y].x);
       },
     };

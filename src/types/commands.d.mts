@@ -140,8 +140,17 @@ export interface WindowMove extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
-  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  /**
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). Every
+   * rect (these and the command's own) must be the one the gesture recorded when it began, else `invalid-restore`.
+   */
   restore?: Record<string, Partial<Placement>>;
+  /**
+   * On a `cancel` or `restore` phase: where each window was when the gesture began. The manager stamps it from what it recorded
+   * at the gesture's first command (overwriting anything given), so it is in the log and a replay agrees; a bare `update`
+   * (no manager) trusts the field. Not for callers to set.
+   */
+  gestureStart?: Record<string, Partial<Placement>>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   /** Pixels or `"center"`. Under `rtl` `x` is measured from the right edge. */
@@ -155,8 +164,17 @@ export interface WindowResize extends CommandMeta {
   intent?: GestureIntent;
   /** Preferences to skip for this command: names, or `true` for all. Requirements are never skipped. */
   bypass?: boolean | string[];
-  /** On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). */
+  /**
+   * On a `cancel` or `restore` phase: other windows to put back in the same command (id to the placement to return to). Every
+   * rect (these and the command's own) must be the one the gesture recorded when it began, else `invalid-restore`.
+   */
   restore?: Record<string, Partial<Placement>>;
+  /**
+   * On a `cancel` or `restore` phase: where each window was when the gesture began. The manager stamps it from what it recorded
+   * at the gesture's first command (overwriting anything given), so it is in the log and a replay agrees; a bare `update`
+   * (no manager) trusts the field. Not for callers to set.
+   */
+  gestureStart?: Record<string, Partial<Placement>>;
   /** Data for the built-in `magnet` preference: snap onto `targets` (rects in the window's own coordinates) within `distance`. */
   magnet?: MagnetData;
   width?: number;
@@ -229,11 +247,11 @@ export interface WindowPopIn extends CommandMeta {
 
 // ------------------------------------------------------------------ properties
 
-/** Replace a window's `data` (the opaque payload `window/create` takes); `undefined` clears it. */
+/** Replace a window's `data`; `undefined` clears it. Unlike the payload `window/create` takes, it must be plain JSON (`invalid-window-data` otherwise). */
 export interface WindowSetData extends CommandMeta {
   type: "window/set-data";
   id: string;
-  data?: unknown;
+  data?: JSONValue;
 }
 export interface WindowSetTitle extends CommandMeta {
   type: "window/set-title";
@@ -437,15 +455,18 @@ export interface LayoutToggle extends CommandMeta {
 
 // ------------------------------------------------------------------ configuration
 
-/** Store plain JSON under a namespace of the extension-data slot (`state.extensions`). Never touches rules or config. */
+/** Store plain JSON under a namespace of the extension-data slot (`state.extensions[namespace] = { version, value }`). Never touches rules or config. */
 export interface ExtensionSet extends CommandMeta {
   type: "extension/set";
   namespace: string;
   value: JSONValue;
-  /** The schema version of `value` (a manager with a registration for the namespace stamps its own). */
+  /**
+   * The schema version of `value` (default 0). The manager stamps it: the registration's for a registered namespace, 0 for
+   * any other, whatever was given; it is in the logged command so a replay without the registry agrees. A bare `update` takes it as given.
+   */
   version?: number;
 }
-/** Drop a namespace's value and version; `unchanged` when there is none. */
+/** Drop a namespace's envelope; `unchanged` when there is none. */
 export interface ExtensionRemove extends CommandMeta {
   type: "extension/remove";
   namespace: string;

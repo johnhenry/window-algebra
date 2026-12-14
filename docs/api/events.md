@@ -105,7 +105,7 @@ These never come from `update`. The manager sends them to subscribers with `comm
 | `history/changed` | none | `wm.undo()` / `wm.redo()`, when the state actually changed. Followed by the `window/focused` / `window/blurred` event (and a `focus` effect to `onEffect`) when the restored state has a different focus |
 | `state/loaded` | none | `wm.load()` and `wm.restoreState()` on success (and the same focus events as above) |
 | `state/reset` | `history` (`"keep"` or `"clear"`) | `wm.reset()` when it changed anything (and the same focus events) |
-| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`, `"invalid-extension-data"`, `"future-extension-version"`), `version?`, and for the two extension reasons `category` (`"invalid"`) and `detail` (`{ namespace, ... }`) | `wm.load()` and `wm.restoreState()` on failure; the state is left untouched |
+| `state/load-rejected` | `reason` (`"invalid-json"`, `"invalid-state"`, `"future-version"`, `"no-migration-path"`, `"invalid-extension-data"`, `"future-extension-version"`, `"limit-exceeded"`), `version?`, and for the extension reasons (`invalid-state` for a malformed slot included) `category` (`"invalid"`) and `detail` (`{ reason?, namespace?, ... }`) | `wm.load()` and `wm.restoreState()` on failure; the state is left untouched |
 
 ## Ordering
 

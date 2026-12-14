@@ -87,7 +87,7 @@ export {
   STATE_VERSION,
 } from "./state/create.mjs";
 export { migrate, MIGRATIONS } from "./state/migrate.mjs";
-export { createExtensionData, MAX_EXTENSION_BYTES, MAX_NAMESPACE_LENGTH } from "./state/extension-data.mjs";
+export { createExtensionData, WindowAlgebraError, MAX_EXTENSION_BYTES, MAX_NAMESPACE_LENGTH, MAX_EXTENSION_NAMESPACES, MAX_EXTENSION_SLOT_BYTES } from "./state/extension-data.mjs";
 export { update, reduce, replay, COMMANDS } from "./state/update.mjs";
 export { batch } from "./state/batch.mjs";
 export { GESTURE_PHASES, GESTURE_KINDS, GESTURE_SOURCES, RESIZE_EDGES, validIntent, createGestureIntent, logicalSides } from "./state/gesture.mjs";
