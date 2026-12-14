@@ -2,7 +2,7 @@
 
 [API reference](./README.md) › Browser adapters
 
-The effectful edge. Everything here is exported from `@johnhenry/window-algebra/browser`. Importing it touches no DOM; calling the functions does. Sources: `src/browser/dom.mjs`, `input.mjs`, `chrome.mjs`, `surface.mjs`, `scheduler.mjs`, `popouts.mjs`.
+The effectful edge. Everything here is exported from `@johnhenry/window-algebra/browser`. Importing it touches no DOM; calling the functions does. Sources: `src/browser/dom.mjs`, `input.mjs`, `chrome.mjs`, `surface.mjs`, `scheduler.mjs`, `popouts.mjs`, `overlay.mjs`.
 
 ## Contents
 
@@ -18,6 +18,7 @@ The effectful edge. Everything here is exported from `@johnhenry/window-algebra/
   - [Announcements](#announcements)
   - [Attributes it sets](#attributes-it-sets)
 - [Window chrome](#window-chrome) (`chrome`, `chromeSurface`)
+- [createOverlay](#createoverlayoptions) (stage annotations)
 - [Surfaces](#surfaces)
 - [Schedulers](#schedulers)
 - [Disposal](#disposal)
@@ -323,6 +324,52 @@ surfaces.set("editor", chromeSurface({
 ```
 
 `buildChrome(doc, { id, title, buttons, icon, icons, labels })` returns the pieces (`{ frame, bar, body, titleId, setTitle, setBarVisible, syncScrollable, dispose }`) and `setChromeTitle(element, title)` retitles chrome (and its buttons' names) in any element, in whichever document it lives. `CHROME_BUTTONS`, `DEFAULT_CHROME_BUTTONS` and `DEFAULT_CHROME_LABELS` are exported too. Source: `src/browser/chrome.mjs`, `src/css/chrome.mjs`. Demo: `demo/chrome.html`.
+
+## `createOverlay(options)`
+
+Transient stage annotations (alignment guides, distances, group outlines, preview rectangles, invalid placements, interactive handles) that belong to neither the layout tree nor any window's surface. Source: `src/browser/overlay.mjs`; demo: `demo/overlay.html`. It knows nothing about Constrain or any other consumer.
+
+```js
+const overlay = createOverlay({ root, wm, coordinates, spaces, render });
+const guide = overlay.show({ id: "snap-x", kind: "guide", axis: "x", at: 320, label: true });
+overlay.show({ kind: "outline", rects: [{ window: "a" }, { window: "b" }] });
+const gesture = overlay.session("drag");   // ... gesture.show(...) ...
+gesture.cancel();                          // or gesture.commit(): either clears it
+```
+
+**The layer.** One `div[data-wm-overlay-layer]` is appended to `root` (the renderer's and `attachInput`'s root; the renderer leaves foreign children of `root` alone, so it stays after the windows). It is `position: absolute; inset: 0; pointer-events: none`, with `z-index: 2147482000` (above every window, beneath the drag overlay's `2147483000`; `zIndex` overrides it). Because it is a child of the stage root, a transformed stage (a zoomed canvas, see [Zoomed and unbounded stages](#zoomed-and-unbounded-stages-a-canvas)) and a resized root carry it along: its coordinates are **stage units**, the units of `wm.rect` and `measure()`. A `ResizeObserver` on `root` and every `wm` state change re-resolve the annotations that follow something, one refresh per frame (`schedule` overrides it).
+
+**Geometry.** Rectangles are the physical, min-corner `Rect` of the [geometry contract](./geometry.md) in the stage space. An annotation can instead say `logical: true` (`x` measured from the inline-start edge, mirrored under `rtl` against the stage width, the way a window's `placement.x` is; direction comes from `config.direction`, else the page's `dir`), or `space: "viewport" | "desktop"` with `createOverlay({ spaces })` from `createCoordinateSpaces` (converted to stage units with `output`). A rectangle may be a `Rect`, `{ window: id }` (the window's `wm.rect`, or `measure()` without a manager; hidden with `data-wm-unresolved` while it cannot be placed) or a function `({ stage, rect, direction }) => Rect`.
+
+| `kind` | Fields | Drawn as |
+| --- | --- | --- |
+| `guide` | `axis: "x" \| "y"`, `at`, `from?`, `to?`, `style?`, `label?` | a line across the stage (or from `from` to `to`) |
+| `distance` | `a`, `b` (points or functions), `label?` (`true`: the length) | a segment, rotated to the two points |
+| `outline` | `rect` or `rects` (the bounding box of a group) | a dashed outline |
+| `preview` | `rect`, `label?` | a translucent rectangle |
+| `invalid` | `rect`, `label?` | a hatched red rectangle |
+| `handle` | `label` (required), `point` or `rect`, `size?`, `onActivate`, `onDrag` | the one interactive kind, see below |
+| any other | `rect?` | nothing, unless the `render` hook draws it |
+
+Colours come from `--wa-overlay-line`, `--wa-overlay-fill`, `--wa-overlay-invalid`, `--wa-overlay-invalid-fill` and `--wa-overlay-handle`, falling back to the drop-zone tokens.
+
+**Decoration versus interactive handles.** Decoration is `pointer-events: none` and `aria-hidden="true"`, has no `tabindex` and never takes focus, so a click lands on the window beneath it, hit testing and stacking are untouched, and showing or clearing marks never moves keyboard focus or the manager's focus. A `handle` is the only interactive kind: `role="button"`, `tabindex="0"`, `aria-label` from `label`, `pointer-events: auto` and `touch-action: none`. Enter, Space and click call `onActivate(event, { id })`; a pointer press with pointer capture calls `onDrag({ phase: "start" | "move" | "end" | "cancel", point, dx, dy, event, id })` where `point` is in stage units (through `coordinates` when the stage is transformed). The click that ends a drag is not an activation. A handler may `update` its own handle mid-drag.
+
+**The renderer hook.** `render(annotation, { element, box, document, interactive })` runs each time an annotation is drawn. Return a node to draw it yourself (it goes inside the already positioned wrapper, which keeps `data-kind` and the box), `false` to hide it, or nothing for the built-in look.
+
+**API.** `show(annotation)` returns a handle (`id`, `kind`, `element`, `closed`, `update(patch)`, `remove()`); an existing `id` is replaced in place. `set(list)` makes the overlay's own annotations exactly the list (by id). `update(id, patch)`, `remove(id)`, `has(id)`, `get(id)`, `clear({ kind? })`, `annotations` (`{ id, kind, rect, session? }`, `rect` null while unresolved), `refresh()`. A malformed annotation is a `TypeError` (a handle without a `label`, a guide without an `axis`, a space without `spaces`).
+
+**When annotations clear.**
+
+| Event | What goes |
+| --- | --- |
+| `session.commit()` / `session.cancel()` (also `session.dispose()`) | that session's annotations (`overlay.session(name)` is one gesture's group; a finished session refuses further `show`) |
+| `attachInput({ dragPreview: overlay.dragPreview(build) })` | what `build(context)` returned while the drag was live, when the drag ends committed or cancelled. Giving `dragPreview` replaces the default ghost. |
+| a window an annotation names closes (`windows: [ids]`, or `{ window }` in a rect) | that annotation, at once, not on the next frame |
+| `clear()` | everything (or one `kind`) |
+| `overlay.dispose()` (idempotent; `Symbol.dispose`, `detach()`, `destroy()`) | the layer, every annotation, the observers and handle listeners. The overlay is `wm.own`ed, so `wm.dispose()` does it too. A disposed overlay refuses `show`. |
+
+Not done: no automatic snapping or guide computation (the layer draws what it is told; Constrain-style solvers decide what to draw), no rotation or skew (translation and uniform scale only, as for `coordinates`), and no per-annotation animation.
 
 ## Surfaces
 

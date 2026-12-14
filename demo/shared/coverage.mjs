@@ -196,6 +196,10 @@ export const CHECKLIST = [
     ["geometry-edits", "wm.move / wm.resize / wm.edit take object patches; omitted fields are preserved and a mixed edit is one command"],
     ["gesture-intent", "gesture intent on window/move and window/resize: original placement, grabbed edge or corner, stable id, start/update/commit/cancel phases, pointer/touch/keyboard/programmatic source"],
     ["geometry-policies", "createWindowManager({ policies }): ordered geometry policies; weighted preferences, required restrictions, companions (atomic multi-window), dry runs, bypass, effective and suppressed policies in the result"],
+    ["createOverlay", "createOverlay({ root, wm }): a pointer-transparent annotation layer in the stage root, independent of the layout tree and of window surfaces"],
+    ["overlay-kinds", "overlay annotations: guide, distance, outline (group), preview, invalid, and interactive handle; a `render` hook draws custom kinds"],
+    ["overlay-alignment", "annotations stay aligned through a transformed stage (zoom), rtl (logical: true), resizing and other coordinate spaces (space + spaces)"],
+    ["overlay-lifecycle", "annotations clear on session commit/cancel, with the window they name, on clear() and dispose() (wm.own'ed)"],
   ]),
   ...items("Accessibility", [
     ["aria-window", "windows as labelled regions: role=group, aria-label = title"],
@@ -486,6 +490,16 @@ export const PAGES = [
       "coordinates", "bounds-none", "chrome-option", "chrome-grips", "drag-move", "resize-edges", "magnetize", "snap-zones", "measure", "floating-layout",
       "createWindowManager", "attachInput", "createDomRenderer", "createFrameScheduler", "createSurfaceRegistry", "window/create", "window/move", "window/resize",
       "window/close", "config/set", "undo-redo", "subscribe", "keyboard-moves",
+    ],
+  },
+  {
+    href: "./overlay.html",
+    short: "Overlay",
+    title: "Overlay annotations",
+    blurb: "Transient stage annotations (edge guides, a distance, a group outline, preview and invalid rectangles, a badge, one interactive handle) on a pointer-transparent layer that follows zoom, rtl and resizing, with gesture sessions and window-bound lifetimes.",
+    covers: [
+      "createOverlay", "overlay-kinds", "overlay-alignment", "overlay-lifecycle", "coordinates", "resolved-geometry", "rtl-dir-follow",
+      "createWindowManager", "attachInput", "createDomRenderer", "createFrameScheduler", "createSurfaceRegistry", "window/close", "chrome-option",
     ],
   },
   {

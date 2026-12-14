@@ -21,6 +21,7 @@ import type {
   UpdateResult,
   WindowManager,
   Renderer,
+  CoordinateSpaces,
 } from "../index.mjs";
 
 // ------------------------------------------------------------------ surfaces
@@ -426,6 +427,169 @@ export interface ParsedShortcut {
 export function parseShortcut(shortcut: string): ParsedShortcut;
 export function matchesShortcut(parsed: ParsedShortcut, event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">): boolean;
 export const PALETTE_CSS: string;
+
+// ------------------------------------------------------------------ overlay
+
+/** The kinds the overlay layer draws itself. Any other `kind` is drawn only by the `render` hook. */
+export const OVERLAY_KINDS: readonly ["guide", "distance", "outline", "preview", "invalid", "handle"];
+
+/** A rectangle given directly, as a window's measured rectangle (`{ window }`), or computed on every refresh. */
+export type OverlayRect =
+  | Rect
+  | { window: string }
+  | ((context: { stage: { width: number; height: number }; rect(id: string): Rect | undefined; direction: "ltr" | "rtl" }) => Rect | undefined);
+export type OverlayPoint = Point | ((context: { stage: { width: number; height: number }; rect(id: string): Rect | undefined; direction: "ltr" | "rtl" }) => Point);
+
+/** Fields every annotation shares. */
+export interface OverlayAnnotationBase {
+  /** A new annotation with an existing id replaces it (its element is kept). Default: generated. */
+  id?: string;
+  /** Windows this annotation belongs to: it is removed as soon as any of them closes. `{ window }` references count too. */
+  windows?: string[];
+  /** The space the geometry is in. Default `"stage"`; the others need `createOverlay({ spaces })`. */
+  space?: "stage" | "viewport" | "desktop";
+  /** Measure `x` from the inline-start edge (mirrored under `rtl`), as a window's `placement.x` is. Default physical (left origin). */
+  logical?: boolean;
+  /** Free data, exposed as `data-wm-data`. */
+  data?: unknown;
+}
+export interface OverlayGuide extends OverlayAnnotationBase {
+  kind: "guide";
+  /** `"x"` is a vertical line at `x = at`, `"y"` a horizontal one at `y = at`. */
+  axis: "x" | "y";
+  at: number | (() => number);
+  /** Extent along the line (default: the whole stage). */
+  from?: number;
+  to?: number;
+  style?: "dashed" | "solid" | "dotted";
+  label?: string | boolean;
+}
+export interface OverlayDistance extends OverlayAnnotationBase {
+  kind: "distance";
+  a: OverlayPoint;
+  b: OverlayPoint;
+  /** Text, or `true` for the length in stage units. */
+  label?: string | boolean;
+}
+export interface OverlayOutline extends OverlayAnnotationBase {
+  kind: "outline";
+  /** The outline is the bounding box of these (a group of windows, say). */
+  rects?: OverlayRect[];
+  rect?: OverlayRect;
+  label?: string | boolean;
+}
+export interface OverlayPreview extends OverlayAnnotationBase {
+  kind: "preview" | "invalid";
+  rect: OverlayRect;
+  label?: string | boolean;
+}
+export interface OverlayHandleDrag {
+  phase: "start" | "move" | "end" | "cancel";
+  /** The pointer in stage units (through `coordinates` when the stage is transformed). */
+  point: Point;
+  dx: number;
+  dy: number;
+  event: Event;
+  id: string;
+}
+/** The only interactive kind: focusable, `role="button"`, keyboard operable, hit-testable. Everything else is pointer-transparent. */
+export interface OverlayHandle extends OverlayAnnotationBase {
+  kind: "handle";
+  /** The accessible name (required). */
+  label: string;
+  /** Where it sits (a square of `size`, default 14) or the whole rectangle. */
+  point?: OverlayPoint;
+  rect?: OverlayRect;
+  size?: number;
+  cursor?: string;
+  /** Click, Enter or Space. */
+  onActivate?(event: Event, info: { id: string }): void;
+  /** A pointer drag (with pointer capture). */
+  onDrag?(drag: OverlayHandleDrag): void;
+}
+export interface OverlayCustom extends OverlayAnnotationBase {
+  kind: string & {};
+  rect?: OverlayRect;
+  label?: string | boolean;
+  [field: string]: unknown;
+}
+export type OverlayAnnotation = OverlayGuide | OverlayDistance | OverlayOutline | OverlayPreview | OverlayHandle | OverlayCustom;
+
+/** What `render` receives next to the annotation. */
+export interface OverlayRenderContext {
+  /** The annotation's wrapper element (already placed at `box`). */
+  element: Element;
+  box: Rect;
+  document: Document;
+  /** True for a `handle`. */
+  interactive: boolean;
+}
+
+export interface AnnotationHandle {
+  readonly id: string;
+  readonly kind: string;
+  readonly element: Element;
+  readonly closed: boolean;
+  update(patch: Partial<OverlayAnnotation>): AnnotationHandle | undefined;
+  remove(): boolean;
+}
+export interface OverlayAnnotationInfo {
+  id: string;
+  kind: string;
+  /** The resolved box in stage units, or `null` while it cannot be placed (a window that is not measured yet). */
+  rect: Rect | null;
+  session?: string;
+}
+export interface OverlaySession extends Disposer {
+  readonly name: string;
+  readonly ended: boolean;
+  show(annotation: OverlayAnnotation): AnnotationHandle;
+  set(annotations: OverlayAnnotation[]): string[];
+  clear(options?: { kind?: string }): void;
+  /** The gesture finished: its annotations go. */
+  commit(): void;
+  /** The gesture was abandoned: its annotations go. */
+  cancel(): void;
+}
+export interface OverlayOptions {
+  /** The stage host: the renderer's and `attachInput`'s `root`. The layer is appended to it. */
+  root: Element;
+  /** Enables `{ window }` references (via `wm.rect`), removal with a closed window and the stage direction; the overlay is also `wm.own`ed. */
+  wm?: Pick<WindowManager<any>, "getState" | "subscribe"> & Partial<Pick<WindowManager<any>, "rect" | "own">>;
+  /** Realized rects by window id (`renderer.measure`), when there is no `wm.rect`. */
+  measure?: () => Record<string, Rect>;
+  /** The stage's `coordinates` hook (a transformed stage): handle drags report stage units through it. */
+  coordinates?: StageCoordinates;
+  /** `createCoordinateSpaces(...)`, to draw an annotation given in the viewport or desktop space. */
+  spaces?: Pick<CoordinateSpaces, "convertRect">;
+  output?: string;
+  document?: Document;
+  /** The renderer hook: return a node to draw an annotation yourself (inside its positioned wrapper), `false` to hide it, nothing for the default look. */
+  render?: (annotation: OverlayAnnotation, context: OverlayRenderContext) => Node | false | null | undefined | void;
+  /** Coalesces geometry refreshes (default: one per frame). Window removal is never deferred. */
+  schedule?: (task: () => void) => unknown;
+  /** The layer's z-index (default beneath the drag overlay, above every window). */
+  zIndex?: string;
+}
+export interface Overlay extends Disposer {
+  /** The layer element (`data-wm-overlay-layer`), a child of `root`. */
+  readonly element: Element;
+  show(annotation: OverlayAnnotation): AnnotationHandle;
+  /** Make the overlay's own annotations exactly this list, keyed by id. */
+  set(annotations: OverlayAnnotation[]): string[];
+  update(id: string, patch: Partial<OverlayAnnotation>): AnnotationHandle | undefined;
+  remove(id: string): boolean;
+  has(id: string): boolean;
+  get(id: string): AnnotationHandle | undefined;
+  clear(options?: { kind?: string }): void;
+  readonly annotations: OverlayAnnotationInfo[];
+  refresh(): void;
+  session(name?: string): OverlaySession;
+  /** An `attachInput({ dragPreview })` function; it replaces the default ghost. */
+  dragPreview(build: (context: DragPreviewContext) => OverlayAnnotation | OverlayAnnotation[] | null | undefined): (context: DragPreviewContext) => void;
+}
+/** Transient stage annotations (guides, distances, outlines, previews, invalid marks, handles), independent of the layout tree and of window surfaces. */
+export function createOverlay(options: OverlayOptions): Overlay;
 
 // ------------------------------------------------------------------ direction
 
