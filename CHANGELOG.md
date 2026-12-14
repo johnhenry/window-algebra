@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migration guide with before/after examples and the first-party consumer audit: [docs/migration/0.2.0.md](docs/migration/0.2.0.md). The version is not bumped here; the release PR does that. (#21, #22, #23, #24.) Commit: the squash of this branch, `feat/wa-1-geometry-refs-edits`.
+Breaking for 0.2.0: the manager's `move` and `resize` take an object patch. Migration guide with before/after examples and the first-party consumer audit: [docs/migration/0.2.0.md](docs/migration/0.2.0.md). The version is not bumped here; the release PR does that. (#21, #22, #23, #24.) Introduced in e366d82.
 
 ### Changed (breaking)
 
