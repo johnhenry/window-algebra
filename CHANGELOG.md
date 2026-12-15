@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — one failure category per reason, shared with constrain and ecmanim (2026-12-15)
 
-Breaking (failure categories only). Migration notes: [docs/migration/unreleased.md](docs/migration/unreleased.md).
+Breaking (failure categories only). Migration notes: [docs/migration/0.4.0.md](docs/migration/0.4.0.md).
 
 ### Changed (breaking)
 
