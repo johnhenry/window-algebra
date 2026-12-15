@@ -17,7 +17,7 @@ wm.resize("editor", { width: 5000 });
 const geometry = wm.inspect("editor").geometry;
 assert.equal(geometry.requested.fields.width, 5000);
 assert.equal(geometry.accepted.width, 400);
-assert.deepEqual(geometry.measured, { ok: false, reason: "unmeasured" });
+assert.deepEqual(geometry.measured, { ok: false, reason: "unmeasured", category: "missing" });
 
 // Why: coded reasons per topic, and words for them from describeReason (or your own table).
 const reasons = wm.explain("editor", { topic: "geometry" }).reasons;

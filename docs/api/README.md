@@ -28,6 +28,7 @@ For the rationale, prior art and open questions, see the design document, [`docs
 | [TypeScript types](./types.md) | The shipped `.d.mts` declarations: the `Command` and `Event` unions, `State`, `WindowManager<C>`, typed handler maps (`HandlerMap`, `defineHandlers`, `CommandsOf`) and how custom commands are inferred, and how the types are tested. |
 | [Errors](./errors.md) | What is rejected as an event and what throws, with every rejection reason in one table. |
 | [Migrating to 0.2.0](../migration/0.2.0.md) | The breaking change (`move`/`resize` take object patches), before/after examples, the first-party consumer audit. |
+| [Migrating to the next release](../migration/unreleased.md) | `category` on every geometry and query failure, `limit-exceeded` is `conflict`. |
 | [Migrating to 0.3.0](../migration/0.3.0.md) | `STATE_VERSION` 4 (the extension-data slot), what an older build does with a 0.3.0 snapshot, and the new policy context. |
 
 ## Entry points

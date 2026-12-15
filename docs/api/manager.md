@@ -413,18 +413,25 @@ What it does and does not do:
 In an editor, clicking a window to select it should not be what Cmd+Z undoes. Name the command types that should be applied but never become an undo step:
 
 ```js
+// runnable
+import { createWindowManager } from "@johnhenry/window-algebra";
+
 const wm = createWindowManager({
   history: {
     limit: 200,
     ignore: ["window/focus", "window/blur", "window/raise", "window/lower", "focus/next", "focus/previous"],
   },
 });
+wm.create({ id: "a", mode: "floating", placement: { x: 0, y: 0, width: 100, height: 100 } });
+wm.create({ id: "b", mode: "floating", placement: { x: 0, y: 0, width: 100, height: 100 } });
 
 wm.move("a", { x: 10, y: 10 });
 wm.focus("b");          // applied, logged, notified; no undo step
 wm.move("b", { x: 300, y: 50 });
 wm.undo();              // undoes the move of b
+console.log(wm.getState().windows.b.placement.x === 0);
 wm.undo();              // undoes the move of a (and with it the focus of b, see below)
+console.log(wm.getState().windows.a.placement.x === 0);
 ```
 
 Or mark a single command, the way `immediate` is marked: `{ type: "window/raise", id, history: false }` (and `wm.focus(id, { history: false })`). `history: true` on a command records it even when its type is in `ignore`. Both are no-ops without the `history` option.

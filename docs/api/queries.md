@@ -192,7 +192,7 @@ Applying a continuous rule to existing windows is a state change like any other:
 | --- | --- |
 | `geometry.requested` | The last geometry request the manager saw for the window: `{ command, fields, outcome, edits, reason?, via? }`. `fields` is what was asked, `edits` says per field what was asked and what was accepted, `outcome` may be `rejected` (with `reason`), and `via` names the window whose edit moved this one (a companion). `null` when none was seen, and after an undo, a redo, `load` or `reset` (the request no longer describes the state), or when the window was closed and re-created. It is the *last command's* request, not a history. |
 | `geometry.accepted` | The placement the core stored: what the window is asked to be (it may hold `"center"` or a CSS length). |
-| `geometry.measured` | The renderer's measurement: `{ ok: true, rect, source: "measured" }`, or `{ ok: false, reason }` with `"unmeasured"` (no renderer or nothing measured for it), `"not-shown"` (a window nothing is mounted for) or `"stale"` (`stale: true`, and `previous` is the old rectangle: a render is pending). |
+| `geometry.measured` | The renderer's measurement: `{ ok: true, rect, source: "measured" }`, or `{ ok: false, reason, category: "missing" }` with `"unmeasured"` (no renderer or nothing measured for it), `"not-shown"` (a window nothing is mounted for) or `"stale"` (`stale: true`, and `previous` is the old rectangle: a render is pending). |
 | `geometry.resolved` | The `windowGeometry` answer: the best numeric rectangle there is, or why there is none (`stale: true` when it ignored a stale measurement). |
 | `limits` | `constraints` (the stored size limits), `limiting` (the reasons of the limits the stored size sits on now) and `sources` (per constraint field: `{ type: "rule", rule }`, `{ type: "override" }` for a user's own edit, or `{ type: "window" }`). |
 | `snapping` | `config.snap` with defaults filled in. |
@@ -218,7 +218,15 @@ A reason is data only: `{ reason, effect, ...detail }`. `reason` is stable (the 
 **A dry run.** `because` holds only what the dry run produced: the rejection (its `reason` is the real rejection reason, `detail` is its detail), the adjustments and the policies that limited the result. `context` is the target window's current state (hidden, blocked by a modal, positioned by something other than its placement), offered as background, **never as the cause**: a window that is minimized and a `window/move` that was rejected for another reason list the minimized state under `context` and the real reason under `because`. A dry run changes nothing: not the state, history, log, subscribers, renderers or the remembered request.
 
 ```js
-const wm = createWindowManager({ explain });   // import * as explain from "@johnhenry/window-algebra/explain"
+// runnable
+import { createWindowManager } from "@johnhenry/window-algebra";
+import * as explain from "@johnhenry/window-algebra/explain";
+
+const wm = createWindowManager({ explain });   // installs wm.inspect / wm.explain / wm.explainCommand
+wm.create({ id: "scratch", mode: "floating", placement: { x: 0, y: 0, width: 100, height: 100 } });
+wm.create({ id: "editor", mode: "floating", placement: { x: 0, y: 0, width: 100, height: 100 } });
+wm.dispatch({ type: "window/to-scratchpad", id: "scratch" });
+console.log(wm.explainCommand({ type: "window/focus", id: "scratch" }).wouldBe.reason); // "not-on-workspace"
 wm.explainCommand({ type: "window/focus", id: "scratch" });
 // { ok: true, dryRun: true, available: false,
 //   wouldBe: { ok: false, outcome: "rejected", reason: "not-on-workspace", category: "conflict" },
@@ -227,7 +235,7 @@ wm.explainCommand({ type: "window/focus", id: "scratch" });
 explain.describeReason({ reason: "in-scratchpad", effect: "blocks" });   // "It is hidden in the scratchpad (it belongs to no workspace)."
 wm.explain("editor", { topic: "geometry" }).reasons.filter((r) => r.effect === "limits");
 wm.inspect("editor").geometry;  // { requested: { command: "window/resize", fields: { width: 900 }, outcome: "adjusted", … },
-                                //   accepted: { …, width: 760 }, measured: { ok: false, reason: "stale", stale: true, … }, resolved }
+                                //   accepted: { …, width: 760 }, measured: { ok: false, reason: "stale", category: "missing", stale: true, … }, resolved }
 ```
 
 ## `presentationContext(state)`

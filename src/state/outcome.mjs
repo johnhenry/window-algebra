@@ -13,20 +13,19 @@
 import { diffStates, same } from "./diff.mjs";
 
 const MISSING = new Set(["unknown-window", "unknown-parent", "unknown-workspace", "unknown-output", "unknown-split", "foreign-reference", "unknown-rule"]);
-const INVALID = new Set(["future-extension-version", "limit-exceeded", "unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone", "unknown-command"]);
+const INVALID = new Set(["future-extension-version", "unknown-layer", "unknown-layout", "unknown-mode", "unknown-role", "unknown-status", "unknown-zone", "unknown-command"]);
 /** The closed set of failure categories (shared with Constrain). */
 export const CATEGORIES = Object.freeze(["invalid", "missing", "conflict", "failed"]);
 
 /**
  * The failure category for a rejection `reason`: `invalid` (malformed input), `missing` (names something that does not
- * exist), `conflict` (well formed but refused: duplicates and policy), `failed` (an extension threw). An event's own
+ * exist), `conflict` (well formed but refused: duplicates, limits and policy; also any reason not listed), `failed` (an extension threw). An event's own
  * `category` is honoured only when it is one of these four; anything unknown is `conflict`.
  */
 export const failureCategory = (reason, explicit) => {
   if (CATEGORIES.includes(explicit)) return explicit;
   if (typeof reason !== "string") return "conflict";
   if (reason === "handler-threw") return "failed";
-  if (reason === "duplicate-id") return "conflict";
   if (MISSING.has(reason)) return "missing";
   if (INVALID.has(reason) || /^(invalid|missing)-/.test(reason)) return "invalid";
   return "conflict";

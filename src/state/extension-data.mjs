@@ -17,6 +17,8 @@
  *   `invalid`. Data for a namespace nobody registered is kept untouched and never validated (its shape is still checked).
  */
 
+import { failureCategory } from "./outcome.mjs";
+
 /** The most a namespace's value may take as JSON, in bytes. */
 export const MAX_EXTENSION_BYTES = 262144;
 /** The longest a namespace name may be. */
@@ -156,7 +158,7 @@ export const frozenCopy = (value) => {
 };
 
 /** A refusal as the fields of a `command/rejected` event / a load rejection. */
-const refusal = (reason, detail) => ({ ok: false, reason, category: "invalid", detail });
+const refusal = (reason, detail) => ({ ok: false, reason, category: failureCategory(reason), detail });
 
 /**
  * What a constructor (`createWindowManager({ state })`, `createState`) or `replay` throws when it is given something it

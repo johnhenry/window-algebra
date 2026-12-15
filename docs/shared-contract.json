@@ -1,0 +1,70 @@
+{
+  "_vendoredFrom": "Vendored from johnhenry/constrain docs/shared-contract.json at commit 656043375311c4da262338cedd3eec0894acb2eb. Do not edit; run scripts/sync-shared-contract.mjs.",
+  "contract": "johnhenry/ecmanim#200",
+  "page": "docs/shared-contract.md",
+  "rect": {
+    "keys": [
+      "x",
+      "y",
+      "width",
+      "height"
+    ],
+    "corner": "minimum-coordinate corner in the rect's own space"
+  },
+  "coordinateSpace": {
+    "keys": [
+      "name",
+      "units",
+      "origin",
+      "yAxis"
+    ],
+    "yAxis": [
+      "down",
+      "up"
+    ]
+  },
+  "spaces": {
+    "window-algebra": [
+      "stage",
+      "output",
+      "viewport",
+      "desktop"
+    ],
+    "constrain": [
+      "container"
+    ],
+    "ecmanim": [
+      "local",
+      "world",
+      "camera",
+      "frame"
+    ]
+  },
+  "categories": [
+    "invalid",
+    "missing",
+    "conflict",
+    "failed"
+  ],
+  "outcomes": [
+    "applied",
+    "adjusted",
+    "unchanged",
+    "rejected"
+  ],
+  "failure": {
+    "required": [
+      "ok",
+      "reason",
+      "category"
+    ],
+    "optional": [
+      "outcome",
+      "detail",
+      "message"
+    ],
+    "forbidden": [
+      "code"
+    ]
+  }
+}

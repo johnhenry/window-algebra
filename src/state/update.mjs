@@ -21,7 +21,7 @@ import { validRules, validRule, foldRuleSets, effectiveRules, assignRuleIds, fin
 import { reconcilePolicies, claimsOf } from "./policy.mjs";
 import { migrate } from "./migrate.mjs";
 import { validModifiers } from "./modifiers.mjs";
-import { finish, reject, edit, FORCE } from "./outcome.mjs";
+import { finish, failureCategory, reject, edit, FORCE } from "./outcome.mjs";
 import { validIntent } from "./gesture.mjs";
 import { validNamespace, snapshotJSON, limitProblem, createExtensionData, errorFor } from "./extension-data.mjs";
 import { same } from "./diff.mjs";
@@ -34,9 +34,9 @@ const result = (state, events = [], effects = []) => ({ state, events, effects }
 const rejected = (state, command, reason) =>
   result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason }]);
 
-/** A refusal that names its category and detail (see `finish`); `category` is `invalid`. */
+/** A refusal that names its category and detail (see `finish`); `category` is `invalid`, except a limit (`conflict`). */
 const refused = (state, command, reason, detail) =>
-  result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason, category: "invalid", detail }]);
+  result(state, [{ type: "command/rejected", command: command.type, id: command.id, reason, category: failureCategory(reason), detail }]);
 
 /** The extension slot of a state, or `{}` when it is not an object (a state that skipped validation: a string is never spread). */
 const slotOf = (state) => (state.extensions !== null && typeof state.extensions === "object" && !Array.isArray(state.extensions) ? state.extensions : {});

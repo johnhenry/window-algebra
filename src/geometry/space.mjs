@@ -22,7 +22,8 @@ export const GEOMETRY_UNAVAILABLE_REASONS = Object.freeze([
  */
 export const STAGE_SPACE = Object.freeze({ name: "stage", units: "px", origin: "top-left", yAxis: "down" });
 
-const unavailable = (reason) => ({ ok: false, reason });
+/** Geometry that is not there to report is `missing` (a query failure, not a refusal); see docs/api/errors.md. */
+const unavailable = (reason) => ({ ok: false, reason, category: "missing" });
 const available = (rect, source) => ({ ok: true, rect, source, space: STAGE_SPACE });
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const rtl = (direction) => direction === "rtl";

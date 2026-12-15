@@ -61,6 +61,7 @@ A layout's `ids` are always the droppable tiled windows present. A stored tree t
 Add an interpreter under a new `type`. It receives the spec, the tiled ids and the context, and returns any layout-algebra node:
 
 ```js
+// runnable
 import { row, column, size, view, derive, createWindowManager } from "@johnhenry/window-algebra";
 
 const layouts = {
@@ -68,9 +69,12 @@ const layouts = {
     ids.length === 0 ? row({}) : row({}, size({ weight: spec.weight ?? 3 }, view(ids[0])), column({}, ...ids.slice(1).map(view))),
 };
 
-derive(state, { layouts });                 // per call
-const wm = createWindowManager({ layouts }); // or for a manager (also accepted by layout/set)
-wm.setLayout({ type: "coding", weight: 2 });
+const wm = createWindowManager({ layouts }); // for a manager (also accepted by layout/set)
+wm.create({ id: "editor", mode: "tiled" });
+wm.create({ id: "terminal", mode: "tiled" });
+console.log(wm.setLayout({ type: "coding", weight: 2 }).ok); // true
+const tree = derive(wm.getState(), { layouts }); // or per call
+console.log(tree !== undefined);
 ```
 
 A spec may also be a **function** used directly as the interpreter (`layout/set { layout: fn }`). That works, but a function spec is not serializable, so `wm.serialize()` loses it.

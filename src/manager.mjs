@@ -675,7 +675,7 @@ export const createWindowManager = ({
     if (foreignCommands.has(command)) return reject(state, command, "foreign-reference", options);
     if (unknownLayout(command)) return reject(state, command, "unknown-layout", options);
     const refused = refusedCommands.get(command);
-    if (refused) return { ...reject(state, command, refused.reason, options, { detail: refused.detail }), events: [{ type: "command/rejected", command: command.type, id: command.id, reason: refused.reason, category: "invalid", detail: refused.detail }] };
+    if (refused) return { ...reject(state, command, refused.reason, options, { detail: refused.detail }), events: [{ type: "command/rejected", command: command.type, id: command.id, reason: refused.reason, category: failureCategory(refused.reason), detail: refused.detail }] };
     return update(state, command, extensions, options);
   };
 
@@ -1301,7 +1301,7 @@ export const createWindowManager = ({
     /** A window's numeric rectangle in stage space (`measure()` first, then its placement), or why there is none. */
     rect(target, { stage, output } = {}) {
       const t = resolveTarget(target);
-      if (t.foreign) return { ok: false, reason: "foreign-reference" };
+      if (t.foreign) return { ok: false, reason: "foreign-reference", category: failureCategory("foreign-reference") };
       // With several outputs, name the one whose renderer measured the window (default: the focused output's).
       // A render still waiting in the scheduler means the measurement predates the current state: say so.
       return windowGeometry(getState(), t.id, { measured: output === undefined ? api.measure() : api.measureOutput(output), stage, stale: committed < requested });
