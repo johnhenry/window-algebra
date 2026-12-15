@@ -4,6 +4,8 @@
 
 A package that layers something on top of window-algebra (links between windows, annotations, a solver's bookkeeping) needs somewhere to keep its own data that is part of the state: saved and restored with it, undone with it, replayed with it, and not mixed up with anything the library itself reads. That is the **extension-data slot**: `state.extensions`, `{ [namespace]: { version, value } }`. It was added in 0.3.0 (`STATE_VERSION` 4). Sources: `src/state/extension-data.mjs` (the slot's rules and registrations), the `extension/*` and `window/set-data` handlers in `src/state/update.mjs`, and the manager's wiring in `src/manager.mjs`.
 
+[Constrain](https://github.com/johnhenry/constrain) is the package this slot was added for: it keeps window links here, under its own namespace and version (see its Window Algebra guide), and shares the result and transaction contract with this library ([the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md)). The names below (`example/links`) are examples, not Constrain's.
+
 The second half of this page is the other thing a layered package needs: a view of the **whole** proposed edit from inside a geometry policy (`ctx.proposal`, `ctx.root`, `checkAll`). It lives in [the manager reference](./manager.md#the-joint-proposal-ctxproposal-ctxroot-and-checkall); the two together are how an adapter can keep links in the state and verify them across companions.
 
 ## Contents
@@ -23,7 +25,7 @@ The second half of this page is the other thing a layered package needs: a view 
 
 ```js
 state.extensions
-// { "@johnhenry/constrain/window-algebra": { version: 2, value: { links: [...] } }, ... }
+// { "example/links": { version: 1, value: { links: [...] } }, ... }
 ```
 
 - A **namespace** is a package-like string: non-empty, at most 128 characters, not an `Object.prototype` key.
@@ -68,10 +70,10 @@ wm.undo();                           // the links and both placements go back to
 ```js
 const wm = createWindowManager({
   extensionData: {
-    "@johnhenry/constrain/window-algebra": {
-      version: 2,
+    "example/links": {
+      version: 1,
       validate: (value) => (Array.isArray(value?.links) ? true : { reason: "needs-links", detail: { got: typeof value } }),
-      migrate: (fromVersion, value) => (fromVersion < 2 ? { links: value.pairs ?? [] } : value),
+      migrate: (fromVersion, value) => (fromVersion < 1 ? { links: value.pairs ?? [] } : value),
     },
   },
 });
@@ -104,6 +106,21 @@ Registrations are read once, when the manager is built; later changes to the obj
 | `wm.clone(overrides?)` | The clone has the same registrations (and the data); `overrides.extensionData` replaces them. |
 
 **What "a malformed slot" is** (refused as `invalid-state`, category `invalid`, `detail: { reason, namespace? }`): `extensions` that is not a plain object (a string, an array, `null`), a key that is not a valid namespace, an envelope that is not exactly `{ version, value }`, a `version` that is not a non-negative integer. A `value` that is not storable JSON is `invalid-extension-data`; more than 64 namespaces or 2 MB in all is `limit-exceeded`. An absent `extensions` reads as empty.
+
+**The `detail.reason` values of these refusals.** They are public: a host can branch on them. All come with `detail.namespace` where one applies.
+
+| Refusal | `detail.reason` | Meaning |
+| --- | --- | --- |
+| `invalid-state` | `extensions-not-an-object` | The slot is not a plain object. |
+| `invalid-state` | `bad-namespace` | A key of the slot is not a valid namespace. |
+| `invalid-state` | `bad-envelope` | An envelope is not exactly `{ version, value }`. |
+| `invalid-state` | `bad-version` | An envelope's `version` is not a non-negative integer (the offending value is in `detail.version`). |
+| `invalid-extension-data` | `bad-version` | `extension/set` carried a `version` that is not a non-negative integer. |
+| `invalid-extension-data` | `validate-threw` | A registration's `validate` threw. |
+| `invalid-extension-data` | `migrate-threw` | A registration's `migrate` threw (`detail.version` is the version it was called with). |
+| `invalid-extension-data` | `migrate-returned-nothing` | A registration's `migrate` returned `undefined`. |
+| `invalid-extension-data` | `no-migration` | Older data has no `migrate` to bring it to the registered version. |
+| `invalid-extension-data` | your own | The `reason` a `validate` returned as `{ reason, detail? }`, or `not-json`, `too-large` and the other value checks. |
 
 ## Isolation
 
@@ -145,7 +162,7 @@ What it does **not** do: it does not validate unregistered data, it does not mig
 The two features are designed to be used together. An adapter that links windows keeps the links in the slot and verifies them over the final joint placement (`linksHold` reads a window the command did not change from `ctx.state`, and `whoBrokeIt` reads `ctx.settled[id].changedBy` to name the policy that moved a linked window away from what the link asked for):
 
 ```js
-const NS = "@johnhenry/constrain/window-algebra";
+const NS = "example/links";
 const wm = createWindowManager({
   extensionData: { [NS]: { version: 1, validate: (v) => Array.isArray(v?.links) || { reason: "needs-links" } } },
   policies: [

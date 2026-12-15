@@ -374,7 +374,7 @@ export const PAGES = [
     href: "./geometry.html",
     short: "Geometry",
     title: "Requested vs actual geometry",
-    blurb: "Requested placements drawn against measured rectangles, constraints on tiled windows, container-query responsive content, anchors with the JS fallback forced, and geometry helpers.",
+    blurb: "Requested placements drawn against measured rectangles, constraints on tiled windows, container-query responsive content, anchors with the JS fallback forced, geometry helpers, and the 0.3 geometry tools: policies with companions, gesture intent, edit sessions and explanations.",
     covers: [
       "requested-actual", "tiled-constraints", "measure", "window/move", "window/resize", "window/set-constraints", "container-queries",
       "anchor-css", "anchor-fallback", "anchor", "anchorName", "rect-helpers", "drag-fns", "snap", "createFrameScheduler",

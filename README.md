@@ -23,6 +23,7 @@ Zero dependencies. ESM only. The core runs in Node, workers and browsers.
 
 - [Install](#install)
 - [Quick start](#quick-start)
+- [What 0.2 and 0.3 added](#what-02-and-03-added)
 - [Examples](#examples)
 - [The layout algebra](#the-layout-algebra)
 - [State, commands and events](#state-commands-and-events)
@@ -58,6 +59,8 @@ Node ≥ 26 (`engines.node`) for the pure core in Node. In the browser, use it t
 ```
 
 Entry points: `@johnhenry/window-algebra` (everything pure, plus the manager), `/browser` (renderer, input, surfaces, schedulers, pop-outs), `/react`, `/element`, `/explain` (inspect and explain, opt-in: `createWindowManager({ explain })`), and the narrower `/algebra`, `/transforms`, `/layouts` and `/css`. See [the entry-point table](docs/api/README.md#entry-points).
+
+**Upgrading to 0.3.1:** additive. `history/checkpoint` and `wm.checkpoint(label?)` are new (70 commands), so a 0.3.1 log may hold a command an older version does not know. See [Hosts that record their own undo steps](docs/api/manager.md#hosts-that-record-their-own-undo-steps).
 
 **Upgrading to 0.3.0:** additive. `STATE_VERSION` is 4 (the extension-data slot, `state.extensions`), older states load through a `3 → 4` migration, and a 0.3.0 snapshot is refused by 0.2.x. See [Migrating to 0.3.0](docs/migration/0.3.0.md).
 
@@ -112,10 +115,114 @@ wm.undo();
 
 A surface's markup opts into the pointer adapter: `data-wm-handle="move"` on a title bar, `data-wm-handle="resize-se"` on a grip, `data-wm-command="window/close"` on a button. See [Browser adapters › Markup contract](docs/api/browser.md#markup-contract). Or skip the markup: `chrome: true` on `createDomRenderer` (or `<wa-stage>`) wraps every window in a ready-made title bar, buttons and resize grips; see [Window chrome](docs/api/browser.md#window-chrome).
 
+## What 0.2 and 0.3 added
+
+A short tour, in the order a new reader tends to need it. Every snippet below runs as written (`test/readme-runnable.test.mjs` runs them) and each ends with a runnable script in [`examples/`](examples/) that goes further. Each links the section of [the manager reference](docs/api/manager.md) that has the whole story.
+
+**Results, transactions and dry runs.** Every command returns one shape, `{ ok, outcome, edits, … }`: branch on `ok`, then on `outcome` (`applied`, `adjusted`, `unchanged`, `rejected`). A transaction runs a callback on a staged manager and commits it as one undo step, or keeps nothing. [Results](docs/api/manager.md#results-ok-outcome-edits-change) · [Transactions](docs/api/manager.md#transactions-and-simulation) · example [08](examples/08-transactions-batches-and-results-are-one-step.mjs).
+
+```js
+// runnable
+import { createWindowManager, createState } from "@johnhenry/window-algebra";
+
+const wm = createWindowManager({ history: true, state: createState({ layout: { type: "floating" } }) });
+wm.create({ id: "left", mode: "floating", placement: { x: 0, y: 0, width: 300, height: 200 }, constraints: { maxWidth: 350 } });
+wm.create({ id: "right", mode: "floating", placement: { x: 320, y: 0, width: 300, height: 200 } });
+
+const clamped = wm.resize("left", { width: 9999 });
+console.log(clamped.outcome, clamped.edits[0].accepted); // adjusted 350
+
+const out = wm.transaction((tx) => {
+  tx.resize("left", { width: 200 });
+  tx.edit("right", { x: 220, width: 380 });
+}, { name: "Resize pair" });
+console.log(out.ok, wm.undoLabel); // true Resize pair
+wm.undo();                          // both windows go back together
+console.log(wm.getState().windows.left.placement.width); // 350
+```
+
+**Gestures and edit sessions.** Commands that share a `gesture` token are one undo step, and each carries an intent (which edge, which phase, which input). `wm.beginEdit` gives a custom grip, a keyboard shortcut or a script the same thing a pointer drag gets, as a session with `update`, `commit` and `cancel`. [Gesture intent](docs/api/manager.md#gesture-intent) · [Edit sessions](docs/api/manager.md#edit-sessions-beginedit) · example [09](examples/09-an-edit-session-is-one-labeled-undo-step.mjs).
+
+```js
+// runnable
+import { createWindowManager, createState } from "@johnhenry/window-algebra";
+
+const wm = createWindowManager({ history: true, state: createState({ layout: { type: "floating" } }) });
+wm.create({ id: "editor", mode: "floating", placement: { x: 100, y: 100, width: 400, height: 300 } });
+
+{
+  using edit = wm.beginEdit("editor", { kind: "resize", edge: "se", label: "Resize editor" });
+  edit.update({ dx: 50, dy: 20 });
+  edit.update({ dx: 120, dy: 60 });  // totals since the session began
+  edit.commit();                      // leaving the block without this cancels
+}
+console.log(wm.getState().windows.editor.placement.width, wm.undoLabel); // 520 Resize editor
+```
+
+**Geometry policies.** A policy is a plain object that shapes `window/move` and `window/resize`: a preference (a grid, a magnet) that a requirement (stay on the stage) can override, plus companions that move with the edited window. Policies are ordered, see the whole edit, and can be bypassed per command (preferences only). [Geometry policies](docs/api/manager.md#geometry-policies) · example [07](examples/07-grid-snapping-and-stage-bounds-compose-deterministically.mjs).
+
+```js
+// runnable
+import { createWindowManager, createState } from "@johnhenry/window-algebra";
+
+const grid = { name: "grid", prefer: (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.round(v / 20) * 20])) };
+const wm = createWindowManager({ policies: [grid], state: createState({ layout: { type: "floating" } }) });
+wm.create({ id: "a", mode: "floating", placement: { x: 0, y: 0, width: 120, height: 80 } });
+
+const out = wm.move("a", { x: 143, y: 57 });
+console.log(out.outcome, wm.getState().windows.a.placement.x, wm.getState().windows.a.placement.y); // adjusted 140 60
+```
+
+**Extension data.** `state.extensions` is a slot for plain JSON that a package keeps under its own namespace. It is saved, undone and replayed with the state, validated and migrated if you register the namespace, and a policy can read it (and refuse an edit that breaks it with `checkAll`). [Extension data](docs/api/extensions.md) · example [10](examples/10-extension-data-rides-along-with-state-and-checkall-guards-links.mjs).
+
+```js
+// runnable
+import { createWindowManager } from "@johnhenry/window-algebra";
+
+const NS = "example/notes";
+const wm = createWindowManager({
+  history: true,
+  extensionData: { [NS]: { version: 1, validate: (v) => Array.isArray(v?.notes) || { reason: "needs-notes" } } },
+});
+console.log(wm.setExtensionData(NS, { notes: "oops" }).reason); // invalid-extension-data
+wm.setExtensionData(NS, { notes: ["first"] });
+console.log(wm.extensionData(NS)); // { notes: [ 'first' ] }
+wm.undo();
+console.log(wm.extensionData(NS)); // undefined
+```
+
+**Explain.** `@johnhenry/window-algebra/explain` is opt-in. `wm.inspect` keeps what was requested, what was accepted and what was measured apart; `wm.explain` returns coded reasons; `wm.explainCommand` is a dry run that says whether a command would be accepted and why. [Inspect and explain](docs/api/manager.md#inspect-and-explain) · example [11](examples/11-explain-says-what-was-asked-accepted-and-why.mjs).
+
+```js
+// runnable
+import { createWindowManager, createState } from "@johnhenry/window-algebra";
+import * as explain from "@johnhenry/window-algebra/explain";
+
+const wm = createWindowManager({ explain, state: createState({ layout: { type: "floating" } }) });
+wm.create({ id: "editor", mode: "floating", placement: { x: 0, y: 0, width: 300, height: 200 }, constraints: { maxWidth: 400 } });
+
+const ask = wm.explainCommand({ type: "window/resize", id: "editor", width: 5000 });
+console.log(ask.available, ask.wouldBe.outcome); // true adjusted
+console.log(ask.because.map((r) => explain.describeReason(r))[1]); // The window's max-width limit set the accepted size.
+```
+
+**Checkpoints.** A host with its own undoable changes (a text edit, an agent step) can put them on the same undo stack: `wm.checkpoint(label)` records one undo step with no change to the state, and the host pairs its own action with it by listening. Since 0.3.1. [Hosts that record their own undo steps](docs/api/manager.md#hosts-that-record-their-own-undo-steps) · example [12](examples/12-a-checkpoint-lets-a-host-share-the-undo-stack.mjs).
+
+```js
+// runnable
+import { createWindowManager } from "@johnhenry/window-algebra";
+
+const wm = createWindowManager({ history: true });
+wm.checkpoint("Type hello");           // the host just applied its own edit
+console.log(wm.undoLabel, wm.canUndo); // Type hello true
+```
+
+The same ideas, from the constraint side, are in [constrain](https://github.com/johnhenry/constrain), which shares the result vocabulary (`ok`, `outcome`, `reason`, `edits`) and the transaction contract with this library; see [the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md).
+
 ## Examples
 
-- **[`examples/`](examples/)**: seven self-verifying Node scripts over the pure core (`npm run examples`; CI runs them), from the pipeline to CSS through drop semantics, migration and the popup/snap geometry.
-- **[`demo/`](demo/)**: interactive browser pages. Serve the repository root with any static server and open `/demo/` (ES modules don't load from `file://`). The hub renders a capability checklist of which page exercises each primitive, transform, layout, command, rejection, policy, surface and event. Pages: playground, layouts, desktop, console, surfaces, geometry, IDE, outputs, custom element, React (needs network for esm.sh), and the minimal quick start.
+- **[`examples/`](examples/)**: twelve self-verifying Node scripts over the pure core (`npm run examples`; CI runs them), from the pipeline to CSS through drop semantics, migration and the popup/snap geometry, to geometry policies, transactions, edit sessions, extension data, explanations and checkpoints.
+- **[`demo/`](demo/)**: interactive browser pages. Serve the repository root with any static server and open `/demo/` (ES modules don't load from `file://`). The hub renders a capability checklist of which page exercises each primitive, transform, layout, command, rejection, policy, surface and event. Every page is linked and described from the hub: the minimal quick start, playground, layouts, desktop, console, surfaces, geometry (policies, edit sessions, explanations), IDE, outputs, custom element, window chrome, right-to-left, command palette, theming, touch, infinite canvas, overlay annotations, cross-tab sync, and React (needs network for esm.sh). A test keeps the hub in step with the `demo/` folder.
 
 The [examples index](examples/README.md) says what each one demonstrates.
 

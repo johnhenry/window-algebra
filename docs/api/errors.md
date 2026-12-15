@@ -27,16 +27,7 @@ The library draws one line. **Runtime input is rejected with a value; programmer
 
 ## The result contract
 
-Every answer that says whether something worked has the same fields, and no other name for them (there is no `code`, anywhere):
-
-| Field | Meaning |
-| --- | --- |
-| `ok` | `outcome !== "rejected"` |
-| `outcome` | `applied`, `adjusted`, `unchanged` or `rejected` |
-| `reason` | on a rejection: the stable machine reason (the table below) |
-| `category` | on a rejection: `invalid`, `missing`, `conflict` or `failed` |
-| `detail?` | on a rejection: what that reason carries (a policy, a field, a window) |
-| `message?` | optional words, never required and never the thing to match on; this library puts none in a result |
+Every answer that says whether something worked has the same fields (`ok`, `outcome`, `reason`, `category`, `detail?`, `edits?`) and no other name for them: there is no `code`, anywhere. The fields, the four outcomes (`applied`, `adjusted`, `unchanged`, `rejected`) and the four categories (`invalid`, `missing`, `conflict`, `failed`) are defined once, for window-algebra, [Constrain](https://github.com/johnhenry/constrain) and ecmanim, in [the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md). What is specific to this library: the reasons below, and that it puts no `message` in a result (words come from `describeReason`).
 
 `inspect`, `explain` and the reason objects use `reason` for the same kind of name (`{ reason, effect, ...detail }`), and `describeReason(reason, messages?)` turns one into words.
 
@@ -122,10 +113,14 @@ Every answer that says whether something worked has the same fields, and no othe
 | `invalid-json`, `invalid-state`, `future-version`, `no-migration-path` | `wm.load` (`state/load-rejected`) and `migrate` (except `invalid-json`). `invalid-state` also covers a malformed extension-data slot on `wm.load` / `wm.restoreState` / `createWindowManager({ state })` / `replay(..., { extensionData })` (`category` invalid; `detail: { reason: "extensions-not-an-object" \| "bad-namespace" \| "bad-envelope" \| "bad-version", namespace? }`) |
 | `invalid-label` | `history/checkpoint` (`category` invalid; `detail: { labelType, length? }`): `label` is given but is not a non-blank string of at most 128 characters |
 | `invalid-namespace` | `extension/set`, `extension/remove` (`category` invalid): not a non-empty string of at most 128 characters, or an `Object.prototype` key (which is `invalid-id`) |
-| `invalid-extension-data` | `extension/set` (`category` invalid; `detail: { namespace, reason, ... }`: the value is not plain JSON (`not-json`), too deep, or over `MAX_EXTENSION_BYTES` (`too-large`), or a registration's `validate` refused it, threw or answered nothing usable); also `wm.load` / `wm.restoreState` / `createWindowManager({ state })` when a registered namespace's stored data fails its registration (`validate-refused`, `no-migration`, `migrate-threw`, ...). A load refusal leaves the manager untouched |
+| `invalid-extension-data` | `extension/set` (`category` invalid; `detail: { namespace, reason, ... }`: the value is not plain JSON (`not-json`), too deep, or over `MAX_EXTENSION_BYTES` (`too-large`), or a registration's `validate` refused it, threw or answered nothing usable); also `wm.load` / `wm.restoreState` / `createWindowManager({ state })` when a registered namespace's stored data fails its registration (`validate-refused`, `no-migration`, `migrate-threw`, ...). A load refusal leaves the manager untouched. Every `detail.reason` of this and of `invalid-state` (`bad-envelope`, `bad-namespace`, `bad-version`, `extensions-not-an-object`, `validate-threw`, `migrate-returned-nothing`, ...) is listed in [Extension data](./extensions.md#load-restore-replay-and-clone) |
 | `limit-exceeded` | `extension/set` and `wm.load` / `wm.restoreState` / `createWindowManager({ state })` (`category` invalid; `detail: { namespace?, limit: "namespaces" \| "bytes", max }`): the slot would hold more than 64 namespaces or 2 MB as JSON |
 | `invalid-window-data` | `window/set-data` (`category` invalid; `detail: { id, reason: "not-json" \| "too-deep" \| "too-large", path? }`): the data is not plain JSON of a storable size |
 | `future-extension-version` | `wm.load` / `wm.restoreState` / `createWindowManager({ state })` (`category` invalid; `detail: { namespace, version, supported }`): a registered namespace's data was written at a newer version than its registration supports |
+
+### Reasons that are not rejections
+
+`not-shown` and `unmeasured` are not rejection reasons. They are the `{ ok: false, reason }` of a *measurement* or a *resolved rectangle*: `windowGeometry` and `wm.rect` answer `not-shown` for a window nothing is mounted for (see [Geometry](./geometry.md#requested-placement-and-resolved-rectangle)), and `wm.inspect(id).geometry.measured` answers `unmeasured` when no renderer measured it and `not-shown` or `stale` otherwise ([Queries](./queries.md#inspect-and-explain)). They never appear in a `command/rejected` event.
 
 ## What throws
 

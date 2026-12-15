@@ -1,6 +1,8 @@
 # PRD: window-algebra
 
-This PRD was written from the design conversation "Design Window Manager APIs". The conversation ended with a request to create the PRD, which was never answered there. This document is that PRD, and it reflects what version 0 implements.
+> **Historical document.** This is the original product-requirements write-up for version 0, kept for its design rationale and prior art. It is not a description of the current API: the library has since added transactions, gesture intent, geometry policies, edit sessions, extension data and more. For what exists now, read the [README](../README.md), the [API reference](./api/README.md) and the [changelog](../CHANGELOG.md).
+
+It records the design of version 0 and its open questions as they stood then.
 
 ## Problem
 

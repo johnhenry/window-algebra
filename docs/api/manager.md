@@ -138,7 +138,7 @@ There is no convenience method for `window/set-layer`, `window/set-title`, `wind
 
 ## Results: `ok`, `outcome`, `edits`, `change`
 
-`update`, `batch`, `wm.dispatch`, `wm.simulate` and every convenience method return one discriminated shape. Branch on `ok`, then `outcome`. The vocabulary is shared with [Constrain](https://github.com/johnhenry/constrain): the same `ok`, `outcome` values, `reason` and `edits`.
+`update`, `batch`, `wm.dispatch`, `wm.simulate` and every convenience method return one discriminated shape. Branch on `ok`, then `outcome`. The vocabulary (`ok`, `outcome`, `reason`, `category`, `edits`) is the one defined in [the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md), used by window-algebra, [Constrain](https://github.com/johnhenry/constrain) and ecmanim; the table below is how this library applies it.
 
 | `ok` | `outcome` | Meaning | Extra fields |
 | --- | --- | --- | --- |
@@ -183,7 +183,7 @@ The callback receives a **staged manager**: the same command methods (`move`, `e
 - **`simulate(fn, { state?, context? })`** runs the same callback on a staged manager and never commits: no notification, render, effect, history, log or state change, whatever happens. The same callback gives the same result under `simulate` and `transaction`. `simulate(command, state?, options?)` is unchanged.
 - **`batch(commands, { name?, context? })`** is a transaction of a list that stops at the first rejection; the pure equivalent is [`batch(state, commands, extensions?, options?)`](./commands.md) (exported from the package).
 
-Constrain's `simulate(fn)` and `transaction(fn, { name })` follow the same contract, so a host can run one callback against each library and commit only when both candidates are acceptable.
+[Constrain](https://github.com/johnhenry/constrain)'s `simulate(fn)` and `transaction(fn, { name })` follow the same contract (see [the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md)), so a host can run one callback against each library and commit only when both candidates are acceptable.
 
 ## Geometry edits: `move`, `resize`, `edit`
 
@@ -494,7 +494,7 @@ A final rectangle cannot say which edge the user grabbed. The input adapter (and
 - **Coordinates.** `origin` and every geometry are stage units: on a transformed stage (`coordinates`) a screen-pixel drag is divided by the scale. `x` is measured from the inline-start edge, so under `rtl` the origin is *not* mirrored; `edge` stays physical (the east grip of an `rtl` window is its inline-start edge, `logical.inline: "start"`).
 - **Keyboard.** `Alt+Shift+Arrow` and `Ctrl+Alt+Shift+Arrow` (`attachInput({ keyboard: true })`) each send one command with its own intent: `phase: "commit"`, `source: "keyboard"`, a fresh `id`, no `gesture` token (so each press stays its own undo step), and for a resize the physical edge that moves (`e`, or `w` under `rtl`, for the horizontal arrows; `s` for the vertical ones).
 - **Programmatic.** `wm.move`, `wm.resize`, `wm.edit` and hand-written commands carry no intent unless you pass one (`wm.move(id, patch, { intent })`). Policies then see one implicit step: `{ kind: "move" | "resize", phase: "commit", source: "programmatic", implicit: true }`.
-- A malformed intent is an `invalid-intent` rejection. `createGestureIntent`, `validIntent`, `logicalSides`, `GESTURE_PHASES` and `RESIZE_EDGES` are exported (`RESIZE_EDGES` includes `"pinch"`; `GESTURE_PHASES` includes `"restore"`). `origin` is typed `Partial<Placement>`.
+- A malformed intent is an `invalid-intent` rejection. `createGestureIntent`, `validIntent`, `logicalSides`, `GESTURE_KINDS` (`"move"`, `"resize"`, `"snap"`), `GESTURE_PHASES`, `GESTURE_SOURCES` (`"mouse"`, `"touch"`, `"pen"`, `"keyboard"`, `"programmatic"`) and `RESIZE_EDGES` are exported (`RESIZE_EDGES` includes `"pinch"`; `GESTURE_PHASES` includes `"restore"`). `origin` is typed `Partial<Placement>`.
 
 ## Geometry policies
 
@@ -522,6 +522,8 @@ The pipeline is a set of command handlers wrapping the built-in ones (and a host
 6. The command (with the composed fields) goes to the built-in handler, so the window's size limits, including rule-applied ones, still apply; requirements are checked once more against what was **stored**.
 
 Everything is one handler result: one event per window, one log entry, one undo step, one notification. Any failure rejects the whole thing and keeps the state, which is what makes multi-window edits atomic (they are also atomic inside `transaction` and `batch`).
+
+`POLICY_KINDS` lists the two kinds (`"preference"`, `"requirement"`) and `PIPELINE_COMMANDS` the three command types the pipeline handles (`window/move`, `window/resize`, `window/detach`).
 
 Policy fields: `name` (unique), `kind` (`"preference"` default or `"requirement"`), `weight` (preferences), `prefer`, `constrain`, `check`, `checkAll` (requirements; [below](#the-joint-proposal-ctxproposal-ctxroot-and-checkall)), `companions`, `applies`. A `prefer`/`constrain` answer is a partial `{ x, y, width, height }`; a move cannot change size and a field that is not a number (`"center"`) is closed, so those entries are ignored. `check` returns `true`, `false` or `{ ok, reason?, detail? }`; a failed check is always rejected as `policy-violation` (`conflict`) with the check's own `reason` in `detail.reason` (a reason of your own can never collide with a built-in one such as `unknown-window`). Policies must be pure functions of their arguments (`rect`, `ctx = { state, id, root, proposal, window, kind, intent, command, current, requested, companion?, stored? }`; `checkAll` gets a [`JointContext`](#the-joint-proposal-ctxproposal-ctxroot-and-checkall) instead): the log keeps the last command of a gesture and a replay must land on the same state. What a policy is handed is a copy it cannot change: `ctx.command` and `ctx.intent` are frozen copies, `ctx.state` and `ctx.window` are read-only views (writing throws, and the policy faults with `policy-threw`), `rect`, `current` and `requested` are frozen. Policies run on **every `pointermove`** of a gesture, so keep them cheap (no allocation-heavy search, no I/O).
 
@@ -607,7 +609,7 @@ for (const pointer of pointers) edit.update({ dx: pointer.x - start.x, dy: point
 edit.commit();                                    // one undo step named "Resize editor"; leaving the block without it cancels
 ```
 
-**Options** (`TypeError` when malformed): `kind` (`"move"` default, or `"resize"`), `edge` (resize: `n s e w ne nw se sw`, default `se`, physical like the intent's), `label` (the history label, 1 to 128 characters; default the command's own title), `source` (the intent's source, default `programmatic`; `keyboard`, `touch`, `pen`, `mouse` for a control that stands in for them), `magnet` (`{ distance, targets }` for the built-in magnet, as on a pointer gesture) and the modifiers `axis`, `aspect`, `center`, `bypass`, which are the defaults for every update.
+**Options** (`TypeError` when malformed): `kind` (`"move"` default, or `"resize"`; `EDIT_KINDS` lists both), `edge` (resize: `n s e w ne nw se sw`, default `se`, physical like the intent's), `label` (the history label, 1 to 128 characters; default the command's own title), `source` (the intent's source, default `programmatic`; `keyboard`, `touch`, `pen`, `mouse` for a control that stands in for them), `magnet` (`{ distance, targets }` for the built-in magnet, as on a pointer gesture) and the modifiers `axis`, `aspect`, `center`, `bypass` (`EDIT_MODIFIERS` lists the four), which are the defaults for every update.
 
 **`update(input, modifiers?)`.** `input` is either a pointer-style displacement `{ dx, dy }` (**totals since the session began**, physical: positive is right and down on screen, also under `rtl`; a component you omit keeps its last value) or absolute fields `{ x, y, width, height }` (a move takes `x` and `y`; the fields merge into the session's running request, later ones win, as `wm.edit`'s partial patches do). Mixing the two in one call, an unknown field or a size on a move is a `TypeError`; an invalid value (`NaN`, a delta with no number to start from) is a rejection (`invalid-geometry`). Each update is one ordinary `window/move` or `window/resize` carrying the session's gesture token and an intent (`start` for the first update that changed something, then `update`), so the [geometry policies](#geometry-policies) shape it exactly as they shape a pointer drag, and the result is the usual one (`outcome`, `edits`, `policies`) plus `proposal`, the geometry the modifiers produced. An update that changes nothing sends no command. **A refused update** (a requirement, a size that cannot be) leaves the state and the session as they were: the next update may succeed. `modifiers` apply to that update only (a modifier key pressed mid-drag): the same `axis`, `aspect`, `center`, `bypass`.
 

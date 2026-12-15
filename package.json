@@ -62,9 +62,14 @@
     "example:04": "node examples/04-saved-state-migrates-and-newer-state-is-refused.mjs",
     "example:05": "node examples/05-rules-scratchpad-urgency-and-outputs-are-pure-policy.mjs",
     "example:06": "node examples/06-popup-snap-and-size-hint-math-needs-no-dom.mjs",
+    "example:07": "node examples/07-grid-snapping-and-stage-bounds-compose-deterministically.mjs",
+    "example:08": "node examples/08-transactions-batches-and-results-are-one-step.mjs",
+    "example:09": "node examples/09-an-edit-session-is-one-labeled-undo-step.mjs",
+    "example:10": "node examples/10-extension-data-rides-along-with-state-and-checkall-guards-links.mjs",
+    "example:11": "node examples/11-explain-says-what-was-asked-accepted-and-why.mjs",
+    "example:12": "node examples/12-a-checkpoint-lets-a-host-share-the-undo-stack.mjs",
     "demo": "echo 'Serve the repo root with any static server and open /demo/ (the example hub). ES modules do not load from file://.'",
-    "size": "node scripts/size.mjs",
-    "example:07": "node examples/07-grid-snapping-and-stage-bounds-compose-deterministically.mjs"
+    "size": "node scripts/size.mjs"
   },
   "keywords": [
     "window-manager",
