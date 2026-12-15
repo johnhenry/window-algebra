@@ -482,17 +482,17 @@ describe("nits", () => {
     assert.deepEqual(Object.keys(wm.extensionData("@o/odd")), ["a"]);
   });
 
-  test(`at most ${MAX_EXTENSION_NAMESPACES} namespaces: limit-exceeded (category invalid), also on load`, () => {
+  test(`at most ${MAX_EXTENSION_NAMESPACES} namespaces: limit-exceeded (category conflict), also on load`, () => {
     const wm = createWindowManager();
     for (let i = 0; i < MAX_EXTENSION_NAMESPACES; i += 1) assert.equal(wm.setExtensionData(`@o/n${i}`, i).ok, true);
     const out = wm.setExtensionData("@o/one-more", 1);
-    assert.deepEqual([out.ok, out.reason, out.category, out.detail.limit], [false, "limit-exceeded", "invalid", "namespaces"]);
+    assert.deepEqual([out.ok, out.reason, out.category, out.detail.limit], [false, "limit-exceeded", "conflict", "namespaces"]);
     assert.equal(wm.setExtensionData("@o/n0", 99).ok, true, "replacing one is fine");
     assert.equal(wm.removeExtensionData("@o/n1").ok, true);
     assert.equal(wm.setExtensionData("@o/one-more", 1).ok, true);
     const crowded = Object.fromEntries(Array.from({ length: MAX_EXTENSION_NAMESPACES + 1 }, (_v, i) => [`n${i}`, { version: 0, value: i }]));
     const load = createWindowManager().restoreState({ ...createState(), extensions: crowded });
-    assert.deepEqual([load.ok, load.reason, load.category], [false, "limit-exceeded", "invalid"]);
+    assert.deepEqual([load.ok, load.reason, load.category], [false, "limit-exceeded", "conflict"]);
   });
 
   test("the whole slot may take at most 2 MB: limit-exceeded, also on load", () => {
@@ -501,7 +501,7 @@ describe("nits", () => {
     const fits = Math.floor(MAX_EXTENSION_SLOT_BYTES / (chunk.length + 2));
     for (let i = 0; i < fits; i += 1) assert.equal(wm.setExtensionData(`@o/b${i}`, chunk).ok, true);
     const out = wm.setExtensionData("@o/over", chunk);
-    assert.deepEqual([out.ok, out.reason, out.category, out.detail.limit], [false, "limit-exceeded", "invalid", "bytes"]);
+    assert.deepEqual([out.ok, out.reason, out.category, out.detail.limit], [false, "limit-exceeded", "conflict", "bytes"]);
     assert.equal(wm.setExtensionData("@o/small", 1).ok, true);
     const state = { ...createState(), extensions: Object.fromEntries(Array.from({ length: fits + 1 }, (_v, i) => [`b${i}`, { version: 0, value: chunk }])) };
     assert.equal(createWindowManager().restoreState(state).reason, "limit-exceeded");

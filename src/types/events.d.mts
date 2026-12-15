@@ -413,8 +413,8 @@ export interface StateLoadRejected {
   type: "state/load-rejected";
   reason: LoadRejectionReason;
   version?: number;
-  /** Set for the extension-data reasons (`invalid-state` for a malformed slot, `invalid-extension-data`, `future-extension-version`, `limit-exceeded`): `"invalid"`. */
-  category?: "invalid";
+  /** Set for the extension-data reasons (`invalid-state` for a malformed slot, `invalid-extension-data`, `future-extension-version`, `limit-exceeded`): `"invalid"`, except `limit-exceeded` (`"conflict"`). */
+  category?: "invalid" | "conflict";
   /** Set for the extension-data reasons: `{ namespace, reason?, ... }` (`reason`, `version`, `supported`, and what a registration's `validate` gave). */
   detail?: Record<string, unknown>;
 }

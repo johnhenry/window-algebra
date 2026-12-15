@@ -66,7 +66,7 @@ export * as geometry from "./geometry/rect.mjs";
 
 // ------------------------------------------------------------------ placement versus resolved rectangles
 
-/** Why a window has no numeric rectangle: see `windowGeometry`. */
+/** Why a window has no numeric rectangle: see `windowGeometry`. Every such failure has `category: "missing"`. */
 export type GeometryUnavailableReason = "unknown-window" | "not-shown" | "tiled" | "css-positioned" | "css-placement" | "no-stage" | "foreign-reference";
 export const GEOMETRY_UNAVAILABLE_REASONS: readonly GeometryUnavailableReason[];
 /** Where a resolved rectangle came from. */
@@ -77,7 +77,7 @@ export type GeometrySource = "measured" | "placement" | "stage";
  */
 export type ResolvedRect =
   | { ok: true; rect: Rect; source: GeometrySource; space?: CoordinateSpace; stale?: true }
-  | { ok: false; reason: GeometryUnavailableReason; detail?: string; rect?: undefined; source?: undefined; space?: undefined; stale?: true };
+  | { ok: false; reason: GeometryUnavailableReason; category: "missing"; detail?: string; rect?: undefined; source?: undefined; space?: undefined; stale?: true };
 /** The requested placement of a window (a CSS length or `"center"` allowed in `x`/`y`), or `undefined` for an unknown id. */
 export function placementOf(state: State, id: string): Placement | undefined;
 /** Resolve a requested placement to a physical, stage-space rectangle without reading the DOM. */
@@ -240,9 +240,9 @@ export interface ExtensionRegistration<T extends JSONValue = JSONValue> {
 }
 /** Registrations by namespace: `createWindowManager({ extensionData })`. */
 export type ExtensionDataRegistrations = Record<string, ExtensionRegistration>;
-/** Why the slot (or a value in it) is refused; all are category `invalid`. */
+/** Why the slot (or a value in it) is refused; all are category `invalid` except `limit-exceeded`, which is `conflict`. */
 export type ExtensionRefusalReason = "invalid-state" | "invalid-extension-data" | "future-extension-version" | "limit-exceeded";
-export type ExtensionRefusal = { ok: false; reason: ExtensionRefusalReason; category: "invalid"; detail: Record<string, unknown> };
+export type ExtensionRefusal = { ok: false; reason: ExtensionRefusalReason; category: "invalid" | "conflict"; detail: Record<string, unknown> };
 /** The registry built from registrations (`createExtensionData`): used by the manager, `createState` and `replay`. */
 export interface ExtensionRegistry {
   has(namespace: string): boolean;

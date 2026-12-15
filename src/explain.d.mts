@@ -23,8 +23,8 @@ export type ExplainTopic = "geometry" | "visibility" | "focus" | "mode" | "rules
 export const EXPLAIN_TOPICS: readonly ExplainTopic[];
 export type MeasuredGeometry =
   | { ok: true; rect: Rect; source: "measured" }
-  | { ok: false; reason: "unmeasured" | "not-shown"; stale?: undefined }
-  | { ok: false; reason: "stale"; stale: true; previous: Rect };
+  | { ok: false; reason: "unmeasured" | "not-shown"; category: "missing"; stale?: undefined }
+  | { ok: false; reason: "stale"; category: "missing"; stale: true; previous: Rect };
 /** The last geometry request seen for a window: what was asked, what came of it, by which command. */
 export interface GeometryRequest {
   command: "window/move" | "window/resize" | "window/detach";

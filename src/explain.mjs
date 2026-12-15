@@ -372,12 +372,12 @@ const rulesOf = (state, id) => {
 // ------------------------------------------------------------------ geometry: requested, accepted, measured
 
 const measurement = (state, id, { measured, stale = false } = {}) => {
-  if (!isVisible(state, id)) return { ok: false, reason: "not-shown" };
+  if (!isVisible(state, id)) return { ok: false, reason: "not-shown", category: "missing" };
   const m = measured?.[id];
   const usable = m && FIELDS.every((field) => finite(m[field]));
-  if (!usable) return { ok: false, reason: "unmeasured" };
+  if (!usable) return { ok: false, reason: "unmeasured", category: "missing" };
   const rect = { x: m.x, y: m.y, width: m.width, height: m.height };
-  return stale ? { ok: false, reason: "stale", stale: true, previous: rect } : { ok: true, rect, source: "measured" };
+  return stale ? { ok: false, reason: "stale", category: "missing", stale: true, previous: rect } : { ok: true, rect, source: "measured" };
 };
 
 const requestOf = (last) =>

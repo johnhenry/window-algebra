@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Breaking (failure categories only). Migration notes: [docs/migration/unreleased.md](docs/migration/unreleased.md).
+
+### Changed (breaking)
+
+- **Every geometry and query failure carries `category`, and reasons that share a name across the libraries share a category.** Following the contract shared with Constrain and ecmanim (vendored as [docs/shared-contract.json](docs/shared-contract.json), checked by `test/shared-contract.test.mjs`): `windowGeometry`, `resolvePlacement` and `wm.rect` failures (`unknown-window`, `not-shown`, `tiled`, `css-positioned`, `css-placement`, `no-stage`, `foreign-reference`) and the failures of `inspect(...).geometry.measured` (`unmeasured`, `not-shown`, `stale`) gain `category: "missing"` (geometry that is not there to report is not a refusal; they have no `outcome` because they are queries). `future-version` is now `invalid` (was `conflict`). `limit-exceeded` is now `conflict` (was `invalid`), on `extension/set`, `load`, `restoreState` and `createWindowManager({ state })` (`WindowAlgebraError`). `duplicate-id` stays `conflict`, and a reason not in the table stays `conflict`, now the default in all three libraries. `ResolvedRect`, `MeasuredGeometry` and `ExtensionRefusal` declare the new fields. Docs: [errors](docs/api/errors.md), [geometry](docs/api/geometry.md).
+
+### Added
+
+- **Runnable docs.** Complete code blocks in `docs/api/*.md` and `docs/migration/*.md` marked `// runnable` are executed by `test/readme-runnable.test.mjs`, like the README's.
+
 ## 0.3.1 — history checkpoints for hosts that record their own undo steps (2026-12-14)
 
 Additive. (#44.)

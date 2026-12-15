@@ -73,6 +73,9 @@ if (resolved.ok) {
 } else {
   const reason: GeometryUnavailableReason = resolved.reason;
   void reason;
+  // Every unavailable-geometry failure carries the shared contract's category.
+  const category: "missing" = resolved.category;
+  void category;
   // @ts-expect-error there is no rect when geometry is unavailable
   const none: Rect = resolved.rect;
   void none;

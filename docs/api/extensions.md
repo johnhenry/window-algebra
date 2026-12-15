@@ -42,7 +42,7 @@ state.extensions
 | [`extension/remove`](./commands.md#extensionremove) `{ namespace }` | Drop the envelope. Removing nothing is `unchanged`. |
 | [`window/set-data`](./commands.md#windowset-data) `{ id, data }` | Replace a window's `data` (see [Window data](#window-data)). |
 
-They are ordinary commands, so they get everything a command gets: history (one undo step, `history: false`, `history.ignore`), the log and `replay`, `gesture` coalescing, `batch`, `transaction` and `simulate`, `subscribe` notifications, and the typed result (`ok`, `outcome`, `reason`, `category`, `detail`). A refusal is `invalid-namespace`, `invalid-extension-data` or `limit-exceeded` (category `invalid`, `detail: { namespace, reason, ... }`; `window/set-data` is `invalid-window-data`); see [Errors](./errors.md). The **manager stamps the version**: the command that is logged carries `version` (the registration's for a registered namespace, 0 for any other, whatever the caller sent) and the one deep-frozen copy of the value, so `replay` without the registry reproduces the same envelopes.
+They are ordinary commands, so they get everything a command gets: history (one undo step, `history: false`, `history.ignore`), the log and `replay`, `gesture` coalescing, `batch`, `transaction` and `simulate`, `subscribe` notifications, and the typed result (`ok`, `outcome`, `reason`, `category`, `detail`). A refusal is `invalid-namespace`, `invalid-extension-data` or `limit-exceeded` (category `invalid` for the first two, `conflict` for `limit-exceeded`; `detail: { namespace, reason, ... }`; `window/set-data` is `invalid-window-data`); see [Errors](./errors.md). The **manager stamps the version**: the command that is logged carries `version` (the registration's for a registered namespace, 0 for any other, whatever the caller sent) and the one deep-frozen copy of the value, so `replay` without the registry reproduces the same envelopes.
 
 ## The manager API
 
@@ -68,6 +68,9 @@ wm.undo();                           // the links and both placements go back to
 ## Registration
 
 ```js
+// runnable
+import { createWindowManager } from "@johnhenry/window-algebra";
+
 const wm = createWindowManager({
   extensionData: {
     "example/links": {
@@ -77,6 +80,8 @@ const wm = createWindowManager({
     },
   },
 });
+console.log(wm.setExtensionData("example/links", { links: [] }).ok); // true
+console.log(wm.setExtensionData("example/links", { nope: 1 }).reason); // "invalid-extension-data"
 ```
 
 | Field | Meaning |
@@ -153,7 +158,7 @@ A window's `data` is an opaque payload settable at creation (`window/create { da
 | The whole slot, as JSON | 2097152 bytes (`MAX_EXTENSION_SLOT_BYTES`); more is `limit-exceeded` |
 | Value type | plain JSON only: no `undefined`, holes in arrays, functions, symbols, `bigint`, `NaN`/`Infinity`, `Date`, `Map`, class instances or an own `__proto__` key |
 
-`limit-exceeded` is category `invalid` with `detail: { namespace?, limit: "namespaces" | "bytes", max }`; replacing or removing a namespace is always possible. The slot is for small bookkeeping, not for documents: every undo step holds the whole state, and `snapshot` and `diffStates` walk it, so keep values small.
+`limit-exceeded` is category `conflict` (well formed, but over a limit) with `detail: { namespace?, limit: "namespaces" | "bytes", max }`; replacing or removing a namespace is always possible. The slot is for small bookkeeping, not for documents: every undo step holds the whole state, and `snapshot` and `diffStates` walk it, so keep values small.
 
 What it does **not** do: it does not validate unregistered data, it does not migrate between namespaces, it does not clean up after windows that close, and it is not a place for secrets (it is serialized with the state).
 

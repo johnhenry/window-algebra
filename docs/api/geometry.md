@@ -20,8 +20,12 @@ A rect is `{ x, y, width, height }` with `width, height >= 0`, where `(x, y)` is
 ## The `geometry` namespace
 
 ```js
+// runnable
 import { geometry } from "@johnhenry/window-algebra";
-geometry.intersects(a, b);
+
+const a = { x: 0, y: 0, width: 100, height: 100 };
+const b = { x: 50, y: 50, width: 100, height: 100 };
+console.log(geometry.intersects(a, b)); // true
 ```
 
 | Function | Returns |
@@ -55,7 +59,7 @@ A `ResolvedRect` is a discriminated union, so TypeScript will not let you read a
 ```ts
 type ResolvedRect =
   | { ok: true; rect: Rect; source: "measured" | "placement" | "stage"; space?: CoordinateSpace }
-  | { ok: false; reason: GeometryUnavailableReason; detail?: string };
+  | { ok: false; reason: GeometryUnavailableReason; category: "missing"; detail?: string };
 ```
 
 `windowGeometry` answers in this order:
@@ -63,7 +67,7 @@ type ResolvedRect =
 1. **`measured`** (the renderer's `measure()`, in stage units): `source: "measured"`. Preferred over everything except `not-shown` (a window nothing is mounted for has no rectangle, whatever a leftover measurement says); it is the only exact answer for anything CSS laid out. Not used when `stale` (see above).
 2. A **floating** window's `placement` resolved against `stage`: `source: "placement"`.
 3. A **maximized or fullscreen** window: the stage rectangle (needs `stage`): `source: "stage"`.
-4. Otherwise `{ ok: false, reason }`:
+4. Otherwise `{ ok: false, reason, category: "missing" }` (a query failure, so no `outcome`; the geometry is not there to report, which is not a refusal, so every reason below is `missing`):
 
 | `reason` | Meaning | What to do |
 | --- | --- | --- |

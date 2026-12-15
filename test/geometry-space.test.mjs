@@ -45,7 +45,7 @@ describe("placement versus resolved rectangle (#21)", () => {
 
   test("centering resolves against the stage (no stage: no-stage); percentages are of the window's own size", () => {
     const p = { x: "center", y: 25, width: 300, height: 200 };
-    assert.deepEqual(resolvePlacement(p, undefined), { ok: false, reason: "no-stage" });
+    assert.deepEqual(resolvePlacement(p, undefined), { ok: false, reason: "no-stage", category: "missing" });
     assert.deepEqual(resolvePlacement(p, STAGE).rect, { x: 350, y: 25, width: 300, height: 200 });
     // CSS `translate: 50% 10%` moves by half the element's own width and a tenth of its own height.
     const pct = { x: "50%", y: "10%", width: 200, height: 100 };
@@ -56,15 +56,15 @@ describe("placement versus resolved rectangle (#21)", () => {
 
   test("a CSS length only the browser can resolve is reported as css-placement, never guessed", () => {
     for (const x of ["calc(100% - 20px)", "10vw", "2em", "auto", "50 %"]) {
-      assert.deepEqual(resolvePlacement({ x, y: 0, width: 10, height: 10 }, STAGE), { ok: false, reason: "css-placement" }, x);
+      assert.deepEqual(resolvePlacement({ x, y: 0, width: 10, height: 10 }, STAGE), { ok: false, reason: "css-placement", category: "missing" }, x);
     }
-    assert.deepEqual(resolvePlacement({ x: 0, y: 0, width: Number.NaN, height: 10 }, STAGE), { ok: false, reason: "css-placement" });
+    assert.deepEqual(resolvePlacement({ x: 0, y: 0, width: Number.NaN, height: 10 }, STAGE), { ok: false, reason: "css-placement", category: "missing" });
   });
 
   test("x is measured from the inline-start edge: rtl mirrors it against the stage width", () => {
     const placement = { x: 40, y: 50, width: 300, height: 200 };
     assert.deepEqual(resolvePlacement(placement, STAGE, { direction: "rtl" }).rect, { x: 1000 - 40 - 300, y: 50, width: 300, height: 200 });
-    assert.deepEqual(resolvePlacement(placement, undefined, { direction: "rtl" }), { ok: false, reason: "no-stage" });
+    assert.deepEqual(resolvePlacement(placement, undefined, { direction: "rtl" }), { ok: false, reason: "no-stage", category: "missing" });
     assert.deepEqual(resolvePlacement({ ...placement, x: "center" }, STAGE, { direction: "rtl" }).rect.x, 350);
   });
 
@@ -74,7 +74,7 @@ describe("placement versus resolved rectangle (#21)", () => {
     assert.deepEqual(windowGeometry(state, "f", { measured, stage: STAGE }), { ok: true, rect: measured.f, source: "measured", space: STAGE_SPACE });
     assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }).rect, { x: 40, y: 50, width: 300, height: 200 });
     assert.equal(windowGeometry(state, "f").source, "placement");
-    assert.deepEqual(windowGeometry(state, "t", { stage: STAGE }), { ok: false, reason: "tiled" });
+    assert.deepEqual(windowGeometry(state, "t", { stage: STAGE }), { ok: false, reason: "tiled", category: "missing" });
     assert.deepEqual(windowGeometry(state, "t", { measured }), { ok: true, rect: measured.t, source: "measured", space: STAGE_SPACE });
   });
 
@@ -89,19 +89,19 @@ describe("placement versus resolved rectangle (#21)", () => {
       { type: "window/create", id: "elsewhere", mode: "floating", workspace: "two", focus: false },
       { type: "window/create", id: "cssy", mode: "floating", placement: { x: "calc(1px + 2px)" } },
     ]);
-    assert.deepEqual(windowGeometry(state, "nope"), { ok: false, reason: "unknown-window" });
-    assert.deepEqual(windowGeometry(state, "min", { stage: STAGE }), { ok: false, reason: "not-shown" });
-    assert.deepEqual(windowGeometry(state, "elsewhere", { stage: STAGE }), { ok: false, reason: "not-shown" });
-    assert.deepEqual(windowGeometry(state, "dlg", { stage: STAGE }), { ok: false, reason: "css-positioned" });
-    assert.deepEqual(windowGeometry(state, "max"), { ok: false, reason: "no-stage" });
+    assert.deepEqual(windowGeometry(state, "nope"), { ok: false, reason: "unknown-window", category: "missing" });
+    assert.deepEqual(windowGeometry(state, "min", { stage: STAGE }), { ok: false, reason: "not-shown", category: "missing" });
+    assert.deepEqual(windowGeometry(state, "elsewhere", { stage: STAGE }), { ok: false, reason: "not-shown", category: "missing" });
+    assert.deepEqual(windowGeometry(state, "dlg", { stage: STAGE }), { ok: false, reason: "css-positioned", category: "missing" });
+    assert.deepEqual(windowGeometry(state, "max"), { ok: false, reason: "no-stage", category: "missing" });
     assert.deepEqual(windowGeometry(state, "max", { stage: STAGE }), { ok: true, rect: { x: 0, y: 0, width: 1000, height: 600 }, source: "stage", space: STAGE_SPACE });
-    assert.deepEqual(windowGeometry(state, "cssy", { stage: STAGE }), { ok: false, reason: "css-placement" });
+    assert.deepEqual(windowGeometry(state, "cssy", { stage: STAGE }), { ok: false, reason: "css-placement", category: "missing" });
     for (const reason of ["unknown-window", "not-shown", "css-positioned", "no-stage", "css-placement", "tiled"]) assert.ok(GEOMETRY_UNAVAILABLE_REASONS.includes(reason));
   });
 
   test("a window hidden in the scratchpad is not shown", () => {
     const state = make([{ type: "window/to-scratchpad", id: "f" }]);
-    assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }), { ok: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(state, "f", { stage: STAGE }), { ok: false, reason: "not-shown", category: "missing" });
   });
 
   test("the rtl direction in the state is honoured by windowGeometry", () => {
@@ -124,7 +124,7 @@ describe("placement versus resolved rectangle (#21)", () => {
     assert.deepEqual(wm.placement("f"), { x: 40, y: 50, width: 300, height: 200 });
     assert.deepEqual(wm.placement(wm.ref("f")), wm.placement("f"));
     assert.deepEqual(wm.rect("f"), { ok: true, rect: { x: 1, y: 2, width: 3, height: 4 }, source: "measured", space: STAGE_SPACE });
-    assert.deepEqual(wm.rect("t", { stage: STAGE }), { ok: false, reason: "tiled" });
+    assert.deepEqual(wm.rect("t", { stage: STAGE }), { ok: false, reason: "tiled", category: "missing" });
     const headless = createWindowManager({ state: make() });
     assert.deepEqual(headless.rect("f").source, "placement");
     // Several outputs: each renderer measures its own stage; `output` picks which measurement to read.
@@ -136,7 +136,7 @@ describe("placement versus resolved rectangle (#21)", () => {
     assert.equal(two.rect("f", { output: "primary" }).rect.x, 5);
     assert.equal(two.rect("f", { output: "nowhere" }).source, "placement");
     assert.equal(headless.placement("nope"), undefined);
-    assert.deepEqual(headless.rect("nope"), { ok: false, reason: "unknown-window" });
+    assert.deepEqual(headless.rect("nope"), { ok: false, reason: "unknown-window", category: "missing" });
   });
 });
 
@@ -242,9 +242,9 @@ describe("review fixes for resolved geometry (#21)", () => {
 
   test("wm.rect: not-shown beats a measurement, stale or not", () => {
     const wm = createWindowManager({ state: make([{ type: "window/minimize", id: "f" }]), renderer: { commit() {}, measure: () => measured } });
-    assert.deepEqual(wm.rect("f"), { ok: false, reason: "not-shown" });
+    assert.deepEqual(wm.rect("f"), { ok: false, reason: "not-shown", category: "missing" });
     const windowed = windowGeometry(make([{ type: "window/minimize", id: "f" }]), "f", { measured, stage: STAGE });
-    assert.deepEqual(windowed, { ok: false, reason: "not-shown" });
+    assert.deepEqual(windowed, { ok: false, reason: "not-shown", category: "missing" });
   });
 
   test("windowGeometry({ stale: true }) ignores the measurement and flags the answer; tiled stays unavailable", () => {
@@ -252,7 +252,7 @@ describe("review fixes for resolved geometry (#21)", () => {
     const out = windowGeometry(state, "f", { measured, stage: STAGE, stale: true });
     assert.equal(out.source, "placement");
     assert.equal(out.stale, true);
-    assert.deepEqual(windowGeometry(state, "t", { measured: { t: { x: 0, y: 0, width: 1, height: 1 } }, stale: true }), { ok: false, reason: "tiled", stale: true });
+    assert.deepEqual(windowGeometry(state, "t", { measured: { t: { x: 0, y: 0, width: 1, height: 1 } }, stale: true }), { ok: false, reason: "tiled", category: "missing", stale: true });
     assert.equal("stale" in windowGeometry(state, "f", { measured, stage: STAGE }), false);
   });
 
@@ -264,11 +264,11 @@ describe("review fixes for resolved geometry (#21)", () => {
       { type: "window/create", id: "to", role: "tooltip", anchor: { to: "f" }, placement: place },
     ]);
     assert.equal(windowGeometry(state, "bare", { stage: STAGE }).source, "placement");
-    assert.deepEqual(windowGeometry(state, "child", { stage: STAGE }), { ok: false, reason: "css-positioned" });
-    assert.deepEqual(windowGeometry(state, "to", { stage: STAGE }), { ok: false, reason: "css-positioned" });
+    assert.deepEqual(windowGeometry(state, "child", { stage: STAGE }), { ok: false, reason: "css-positioned", category: "missing" });
+    assert.deepEqual(windowGeometry(state, "to", { stage: STAGE }), { ok: false, reason: "css-positioned", category: "missing" });
     // Once the parent is minimized the child is not shown at all (not a floating fallback).
     const hidden = replay(state, [{ type: "window/minimize", id: "f" }]);
-    assert.deepEqual(windowGeometry(hidden, "child", { stage: STAGE }), { ok: false, reason: "not-shown" });
+    assert.deepEqual(windowGeometry(hidden, "child", { stage: STAGE }), { ok: false, reason: "not-shown", category: "missing" });
   });
 
   test("logicalEdges and mirrorInline under rtl need the stage: a clear TypeError, not a property-of-undefined crash", () => {
@@ -288,7 +288,7 @@ describe("the shared geometry contract (#21)", () => {
     assert.equal("available" in good, false);
     assert.deepEqual(good.space, { name: "stage", units: "px", origin: "top-left", yAxis: "down" });
     const bad = windowGeometry(state, "t");
-    assert.deepEqual(bad, { ok: false, reason: "tiled" });
+    assert.deepEqual(bad, { ok: false, reason: "tiled", category: "missing" });
     assert.equal(windowGeometry(state, "f", { measured: { f: { x: 1, y: 2, width: 3, height: 4 } } }).space, STAGE_SPACE);
   });
 

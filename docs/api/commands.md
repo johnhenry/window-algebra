@@ -886,7 +886,7 @@ Stores `value` (plain JSON) under `namespace` in `state.extensions` as the envel
 
 - **Events:** `extension/changed { namespace }`.
 - **Effects:** none.
-- **Rejections:** `invalid-namespace`, `invalid-extension-data` (`category` invalid; `detail: { namespace, reason, ... }`: `reason` is `not-json`, `too-deep`, `too-large`, `bad-version`, or what a registration's `validate` said), `limit-exceeded` (`detail: { namespace, limit: "namespaces" | "bytes", max }`).
+- **Rejections:** `invalid-namespace`, `invalid-extension-data` (`category` invalid; `detail: { namespace, reason, ... }`: `reason` is `not-json`, `too-deep`, `too-large`, `bad-version`, or what a registration's `validate` said), `limit-exceeded` (`category` conflict; `detail: { namespace, limit: "namespaces" | "bytes", max }`).
 
 ### `extension/remove`
 
@@ -919,6 +919,9 @@ An explicit undo step that changes nothing else, for a host that keeps its own u
 Add or override handlers per call:
 
 ```js
+// runnable
+import { createState, createWindowManager, update } from "@johnhenry/window-algebra";
+
 const handlers = {
   "window/center"(state, { id }) {
     const win = state.windows[id];
@@ -928,7 +931,9 @@ const handlers = {
     return { state: next, events: [{ type: "window/moved", id, placement }], effects: [{ type: "render" }] };
   },
 };
-update(state, { type: "window/center", id: "calc" }, handlers);
+const state = update(createState(), { type: "window/create", id: "calc", mode: "floating", placement: { x: 0, y: 0, width: 200, height: 100 } }).state;
+const out = update(state, { type: "window/center", id: "calc" }, handlers);
+console.log(out.state.windows.calc.placement.x); // "center"
 createWindowManager({ extensions: handlers }); // or once, for every dispatch
 ```
 

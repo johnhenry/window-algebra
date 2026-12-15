@@ -118,7 +118,7 @@ describe("requested, accepted and measured geometry", () => {
     wm.move("free", { x: 150 });
     assert.equal(queue.length > 0, true);
     const stale = wm.inspect("free").geometry;
-    assert.deepEqual(stale.measured, { ok: false, reason: "stale", stale: true, previous: { x: 100, y: 100, width: 200, height: 100 } });
+    assert.deepEqual(stale.measured, { ok: false, reason: "stale", category: "missing", stale: true, previous: { x: 100, y: 100, width: 200, height: 100 } });
     assert.equal(stale.accepted.x, 150);
     assert.equal(stale.resolved.stale, true);
     flush();
@@ -127,11 +127,11 @@ describe("requested, accepted and measured geometry", () => {
 
   test("unavailable measurements: none for this window, or the window is not shown", () => {
     const { wm } = measuring();
-    assert.deepEqual(wm.inspect("host").geometry.measured, { ok: false, reason: "unmeasured" });
-    assert.deepEqual(wm.inspect("away").geometry.measured, { ok: false, reason: "not-shown" }, "not shown outranks a measurement of it");
-    assert.deepEqual(wm.inspect("pad").geometry.measured, { ok: false, reason: "not-shown" });
+    assert.deepEqual(wm.inspect("host").geometry.measured, { ok: false, reason: "unmeasured", category: "missing" });
+    assert.deepEqual(wm.inspect("away").geometry.measured, { ok: false, reason: "not-shown", category: "missing" }, "not shown outranks a measurement of it");
+    assert.deepEqual(wm.inspect("pad").geometry.measured, { ok: false, reason: "not-shown", category: "missing" });
     const headless = createWindowManager({ state: desk() });
-    assert.deepEqual(headless.inspect("free").geometry.measured, { ok: false, reason: "unmeasured" });
+    assert.deepEqual(headless.inspect("free").geometry.measured, { ok: false, reason: "unmeasured", category: "missing" });
   });
 
   test("a companion's entry names the window that moved it; closing a window forgets its request; undo forgets all", () => {
