@@ -20,6 +20,7 @@ jobs:
       node-versions: '["26"]'
       os: '["ubuntu-latest"]'
       gate-commands: |
+        git fetch --unshallow --quiet || true
         npm test
         npm run examples
         npm run test:types
