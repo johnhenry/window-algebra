@@ -158,6 +158,8 @@ The docking tree is the n-ary counterpart to BSP, in the style of i3, Dockview a
 
 ### Minimized windows in a stored tree
 
+`shownTiledIds(state, workspaceId)` (exported from the root entry) returns the ids a workspace's layout is handed: its tiled windows that are shown, so a minimized window is not in it but keeps its slot in a stored `tree` or `bsp`.
+
 A stored `bsp` or `tree` keeps the leaf of a window that is minimized (or popped out, or maximized), so the window comes back where it was. `derive` renders the tree reconciled with the windows that are *shown*: dormant leaves vanish and a container left with one rendered child collapses into it. The rules that follow:
 
 - **Rendered is what is addressed.** A splitter's `path` and `weights` (and `layout/resize-split`'s `index`) describe the rendered tree. `layout/resize-split` resolves them to the stored container (`treeResolveShown`, `bspResolveShown`), so a drag is accepted whether or not a dormant leaf sits in the tree. For a `tree` container `weights` has one entry per rendered child; the dormant children keep their stored weights and their place. For `bsp` the rendered path of a split whose other side is dormant is the path of the collapsed tree. A rendered window the stored tree lacks is appended first (`treeReconcile`/`bspReconcile`), and a stale leaf for a window that no longer exists is simply dormant.

@@ -75,6 +75,8 @@ type ResolvedRect =
 | `no-stage` | The answer needs the stage size (centering, `rtl`, maximize) and none was given. | Pass `stage: { width, height }`. |
 | `foreign-reference` | (`wm.rect` only) A reference from another manager. | |
 
+`GEOMETRY_UNAVAILABLE_REASONS` lists these seven reasons in this order (`unknown-window`, `not-shown`, `tiled`, `css-positioned`, `css-placement`, `no-stage`, `foreign-reference`), for a host that maps each to its own message.
+
 So measurement is **required** for tiled windows, CSS-positioned roles and CSS lengths, and **optional** (but still preferred) for a floating window with numeric placement. Nothing here reads the DOM: the pure state operations (`update`, `derive`, `compile`, `windowGeometry`) stay DOM-free, and the browser adapter is what produces `measured`.
 
 ## Physical and logical edges
@@ -105,9 +107,9 @@ The `move`, `resize` and `edit` methods and the commands never flip `x`: they sp
 
 ## Coordinate spaces
 
-Every space is described by the structural label `CoordinateSpace = { name: string; units: string; origin: "top-left" | "center" | string; yAxis: "down" | "up" }`, the same shape ecmanim and Constrain export (none imports another). A resolved rectangle carries it as `space`; every rectangle here is in `STAGE_SPACE` (`{ name: "stage", units: "px", origin: "top-left", yAxis: "down" }`). No space name means something else in a sibling library: window-algebra has `stage`, `output`, `viewport` and `desktop` (`desktop` was `world` before 0.2.0), ecmanim `local`, `world`, `camera` and `frame`, Constrain `container`.
+Every space is described by the structural label `CoordinateSpace = { name: string; units: string; origin: "top-left" | "center" | string; yAxis: "down" | "up" }`, the same shape ecmanim and [Constrain](https://github.com/johnhenry/constrain) export (none imports another; the rectangle and space rules are in [the shared contract](https://github.com/johnhenry/constrain/blob/main/docs/shared-contract.md)). A resolved rectangle carries it as `space`; every rectangle here is in `STAGE_SPACE` (`{ name: "stage", units: "px", origin: "top-left", yAxis: "down" }`). No space name means something else in a sibling library: window-algebra has `stage`, `output`, `viewport` and `desktop` (`desktop` was `world` before 0.2.0), ecmanim `local`, `world`, `camera` and `frame`, Constrain `container`.
 
-`createCoordinateSpaces({ outputs, output? })` converts points and rectangles between the four spaces a rectangle can be expressed in. All are physical (left-origin), and the transforms are a translation plus a **uniform scale** (the limit of the renderer's `coordinates` hook).
+`COORDINATE_SPACES` is the list of the four space names, `["stage", "output", "viewport", "desktop"]`, and `createCoordinateSpaces({ outputs, output? })` converts points and rectangles between the four spaces a rectangle can be expressed in. All are physical (left-origin), and the transforms are a translation plus a **uniform scale** (the limit of the renderer's `coordinates` hook).
 
 | Space | Origin and units |
 | --- | --- |

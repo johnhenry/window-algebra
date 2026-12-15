@@ -45,7 +45,7 @@ const sync = attachSync({ wm, channel: "my-app" });
 | Option | Description |
 | --- | --- |
 | `wm` | Required. The window manager to keep in sync. |
-| `channel` | A `BroadcastChannel` (or any object with `postMessage` and `addEventListener("message")`/`onmessage`), or a channel name (default `"window-algebra"`; the channel is then created and closed by `attachSync`). |
+| `channel` | A `BroadcastChannel` (or any object with `postMessage` and `addEventListener("message")`/`onmessage`), or a channel name (default `"window-algebra"`, also exported as `SYNC_CHANNEL`; the channel is then created and closed by `attachSync`). |
 | `id` | This tab's id (default a random UUID); also the clock tie-break. |
 | `schedule` | How a **gesture** (a drag's stream of `window/move`) is coalesced before broadcasting; default `createFrameScheduler()`, one snapshot per frame. Every other command is broadcast synchronously. |
 | `onSync({ direction, clock, from, applied })` | Called for every snapshot sent (`"out"`) or received (`"in"`; `applied` is false when it lost). |
