@@ -11,6 +11,7 @@ This release aligns the failure results with the contract shared with [Constrain
 | `windowGeometry`, `resolvePlacement`, `wm.rect` failures (`unknown-window`, `not-shown`, `tiled`, `css-positioned`, `css-placement`, `no-stage`, `foreign-reference`) | `{ ok: false, reason }`, no `category` | `{ ok: false, reason, category: "missing" }` |
 | `inspect(...).geometry.measured` failures (`unmeasured`, `not-shown`, `stale`) | `{ ok: false, reason }`, no `category` | `{ ok: false, reason, category: "missing" }` |
 | `limit-exceeded` (extension-data slot over 64 namespaces or 2 MB) | `category: "invalid"` | `category: "conflict"` |
+| `future-version` (a snapshot newer than this build, `restoreState`, `createWindowManager({ state })`) | `conflict` | `invalid` (the shared contract lists it) |
 | A reason that is not in the table (an extension's own) | `conflict` | `conflict` (unchanged, now the same default in all three libraries) |
 | `duplicate-id` | `conflict` | `conflict` (unchanged; now the rule everywhere) |
 

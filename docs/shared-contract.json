@@ -1,5 +1,5 @@
 {
-  "_vendoredFrom": "Vendored from johnhenry/constrain docs/shared-contract.json at commit 656043375311c4da262338cedd3eec0894acb2eb. Do not edit; run scripts/sync-shared-contract.mjs.",
+  "_vendoredFrom": "Vendored from johnhenry/constrain docs/shared-contract.json at commit a52d20bf4c245b10ff6f4664cb09070c73d5bc68. Do not edit; run scripts/sync-shared-contract.mjs.",
   "contract": "johnhenry/ecmanim#200",
   "page": "docs/shared-contract.md",
   "rect": {
@@ -66,5 +66,41 @@
     "forbidden": [
       "code"
     ]
+  },
+  "reasons": {
+    "invalid-input": "invalid",
+    "malformed": "invalid",
+    "unsupported-version": "invalid",
+    "future-version": "invalid",
+    "unknown-target": "missing",
+    "foreign-reference": "missing",
+    "unknown-rule": "missing",
+    "infeasible": "conflict",
+    "limit-exceeded": "conflict",
+    "duplicate-id": "conflict",
+    "domain": "conflict",
+    "unresolved": "failed",
+    "restore-failed": "failed",
+    "solver-threw": "failed"
+  },
+  "defaultCategory": "conflict",
+  "results": {
+    "query": {
+      "keys": [
+        "ok",
+        "reason",
+        "category",
+        "detail"
+      ]
+    },
+    "command": {
+      "keys": [
+        "ok",
+        "outcome",
+        "reason",
+        "category",
+        "detail"
+      ]
+    }
   }
 }

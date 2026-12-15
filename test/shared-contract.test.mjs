@@ -24,9 +24,34 @@ describe("the vendored shared contract", () => {
     assert.ok(contract.failure.forbidden.includes("code"));
   });
 
-  test("every shared reason rule (when the fixture lists them) matches this library's table", () => {
-    const rules = contract.reasons ?? {};
-    for (const [reason, category] of Object.entries(rules)) assert.equal(failureCategory(reason), category, reason);
+  test("every shared reason rule in the fixture matches this library's table", () => {
+    // The reasons this library has (its errors.md table): a shared name must agree with the fixture.
+    const errors = readFileSync(new URL("../docs/api/errors.md", import.meta.url), "utf8");
+    const ours = Object.entries(contract.reasons).filter(([reason]) => errors.includes(`\`${reason}\``));
+    assert.ok(ours.length >= 4, "several shared reasons are ours: " + ours.map(([r]) => r));
+    for (const [reason, category] of ours) assert.equal(failureCategory(reason), category, reason);
+    for (const [reason, category] of Object.entries(contract.reasons)) if (category !== "failed" && !/^(unknown-target|malformed|unsupported-version|infeasible|domain|invalid-input)$/.test(reason)) assert.equal(failureCategory(reason), category, reason);
+  });
+
+  test("a future-version snapshot is refused as invalid, on load and restoreState", () => {
+    const wm = createWindowManager();
+    const future = { ...createState(), version: 999 };
+    const out = wm.restoreState(future);
+    assert.deepEqual([out.reason, out.category], ["future-version", "invalid"]);
+  });
+
+  test("the default category for an unlisted reason is the fixture's", () => {
+    assert.equal(failureCategory("some-extension-reason"), contract.defaultCategory);
+    assert.equal(failureCategory("some-extension-reason", "nonsense"), contract.defaultCategory);
+  });
+
+  test("query results carry ok, reason, category, detail and no outcome; commands add outcome", () => {
+    const state = ids(win("t", { mode: "tiled" }));
+    const query = windowGeometry(state, "t", { stage: { width: 1, height: 1 } });
+    for (const key of Object.keys(query)) assert.ok(contract.results.query.keys.includes(key), key);
+    assert.ok(!("outcome" in query));
+    const command = update(state, win("t"));
+    for (const key of ["ok", "outcome", "reason", "category"]) assert.ok(contract.results.command.keys.includes(key) && key in command, key);
   });
 });
 

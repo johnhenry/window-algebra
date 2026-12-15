@@ -678,7 +678,7 @@ Portable state and mounted surfaces are different things. **Portable** is the pl
 | --- | --- |
 | `snapshot()` | The portable state as detached plain data (`JSON.parse(serialize())`). The pure `snapshot(state)` and `diffStates` are unchanged. |
 | `serialize()` / `load(x)` | As before: JSON, and a `null`-on-failure load. |
-| `restoreState(snapshotOrJson)` | `load` with the standard result: `{ ok: true, outcome: "applied", state, events, effects }`, or a rejection (`reason` `invalid-json`/`invalid-state` with category `invalid`; `future-version`/`no-migration-path` with `conflict`) that leaves the manager untouched. (`restore(id)` is still the window command.) |
+| `restoreState(snapshotOrJson)` | `load` with the standard result: `{ ok: true, outcome: "applied", state, events, effects }`, or a rejection (`reason` `invalid-json`/`invalid-state` with category `invalid`; `future-version` with `invalid` and `no-migration-path` with `conflict`) that leaves the manager untouched. (`restore(id)` is still the window command.) |
 | `clone(overrides?)` | A new, independent manager (below). |
 | `reset({ history }?)` | Back to the baseline (below). |
 

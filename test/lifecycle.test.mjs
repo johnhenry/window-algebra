@@ -429,7 +429,7 @@ describe("snapshot, restore, clone and reset (#26)", () => {
     assert.deepEqual([bad.ok, bad.outcome, bad.reason, bad.category], [false, "rejected", "invalid-json", "invalid"]);
     assert.equal(bad.state, before);
     const future = wm.restoreState({ ...createState(), version: 999 });
-    assert.deepEqual([future.reason, future.category], ["future-version", "conflict"]);
+    assert.deepEqual([future.reason, future.category], ["future-version", "invalid"]);
     assert.equal(wm.restoreState(7).reason, "invalid-state");
     assert.equal(wm.getState(), before);
     assert.deepEqual(seen.map((e) => e.type), ["state/load-rejected", "state/load-rejected", "state/load-rejected"]);
