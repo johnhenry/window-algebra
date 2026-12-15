@@ -168,9 +168,8 @@ describe("export coverage", () => {
    * (the test fails on a listed name that has become documented, so the list cannot go stale).
    */
   const KNOWN_UNDOCUMENTED = {
-    // Tracked in the issue linked from the PR that added this test; document each, then delete it here.
-    ".": ["COORDINATE_SPACES", "EDIT_KINDS", "EDIT_MODIFIERS", "GEOMETRY_UNAVAILABLE_REASONS", "GESTURE_KINDS", "GESTURE_SOURCES", "PIPELINE_COMMANDS", "POLICY_KINDS", "shownTiledIds"],
-    "./browser": ["SYNC_CHANNEL"],
+    ".": [],
+    "./browser": [],
     "./algebra": [],
     "./transforms": [],
     "./layouts": [],
