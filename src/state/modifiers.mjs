@@ -79,14 +79,14 @@ const GAP_SUPPRESSORS = Object.freeze({
  */
 export const withModifiers = (interpreter, mods = [], registry = MODIFIERS) =>
   (Array.isArray(mods) ? mods : []).reduce((interp, modifierSpec) => {
-    const factory = modifierSpec && typeof modifierSpec === "object" ? registry[modifierSpec.type] : undefined;
+    const factory = modifierSpec && typeof modifierSpec === "object" && Object.hasOwn(registry, modifierSpec.type) ? registry[modifierSpec.type] : undefined;
     return typeof factory === "function" ? factory(modifierSpec)(interp) : interp;
   }, interpreter);
 
 /** Does this modifier list suppress the configured gap/inset for `context` (e.g. `{ tiledIds }`)? */
 export const suppressesGaps = (mods = [], context = {}, registry = GAP_SUPPRESSORS) =>
   Array.isArray(mods) &&
-  mods.some((m) => m && typeof registry[m.type] === "function" && registry[m.type](m, context));
+  mods.some((m) => m && Object.hasOwn(registry, m.type) && typeof registry[m.type] === "function" && registry[m.type](m, context));
 
 /**
  * Remap a drop interpreter's zone→op map so drags still match what

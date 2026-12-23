@@ -569,7 +569,7 @@ export const createWindowManager = ({
    */
   const layoutIsUnknown = (layout) =>
     Boolean(layout) && typeof layout !== "function" && typeof layout.type === "string" &&
-    !(layout.type in LAYOUTS) && !(layouts && layout.type in layouts);
+    !Object.hasOwn(LAYOUTS, layout.type) && !(layouts && Object.hasOwn(layouts, layout.type));
 
   const unknownLayout = (command) => {
     if (command?.type === "layout/set" || command?.type === "workspace/create") return layoutIsUnknown(command.layout);
