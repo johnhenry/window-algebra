@@ -1560,10 +1560,12 @@ export const update = (state, command, extensions, options) => {
   if (!command || typeof command.type !== "string") {
     return reject(state, { type: String(command?.type) }, "invalid-command", options);
   }
-  const handler = extensions?.[command.type] ?? handlers[command.type];
+  // Own keys only: a type such as "toString" or "constructor" is not a handler inherited from Object.prototype.
+  const extension = extensions && Object.hasOwn(extensions, command.type) ? extensions[command.type] : undefined;
+  const handler = extension ?? (Object.hasOwn(handlers, command.type) ? handlers[command.type] : undefined);
   if (!handler) return reject(state, command, "unknown-command", options);
   if (hasNonStringName(command) || hasReservedName(command)) return reject(state, command, "invalid-id", options);
-  if (handler === extensions?.[command.type]) {
+  if (handler === extension) {
     // An extension handler is user code: a throw (or a result that is not `{ state, ... }`) becomes a rejection.
     try {
       const out = handler(state, command);

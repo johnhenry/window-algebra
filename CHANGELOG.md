@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Fixes only; no API change. (#53.)
+
+### Fixed
+
+- **A command, layout or modifier `type` that is an `Object.prototype` key (`"toString"`, `"constructor"`, `"__proto__"`, …) is an unknown type, not an inherited function (#53).** `update(state, { type: "toString" })` threw, against "a bad command is rejected with an event, never thrown", and the manager reported `handler-threw`; both now reject with `unknown-command` (`update` reads handlers and `extensions` by own key). `createWindowManager` accepted `{ type: "toString" }` as a layout in `layout/set`, `workspace/create` and `layout/toggle`; it is `unknown-layout` now, as for any unregistered type. `dropInterpreterFor` returned an inherited function for such a spec, so a `window/drop` on a state that already held it (a saved or synced state) threw; it uses the `default` interpreter. `derive` threw on a modifier list such as `[{ type: "toString" }]`, and `suppressesGaps` dropped the gaps for it; an unknown modifier type is ignored, as documented. A handler, layout, drop interpreter or modifier that a host registers under such a name as an own key still works. Regression tests: `test/prototype-named-types.test.mjs`.
+
+### Docs
+
+- `docs/api/theming.md` lists the three command-palette tokens that were missing from the table (`--wa-palette-width`, `--wa-palette-max-height`, `--wa-palette-top`). `docs/api/browser.md` ("Zoomed and unbounded stages") says that patchbay's `coordinates` can be passed as is. The README's provenance note no longer says to pin until 0.1.0, and it has an "Upgrading to 0.4.0" note.
+
 ## 0.4.0 — one failure category per reason, shared with constrain and ecmanim (2026-12-15)
 
 Breaking (failure categories only). Migration notes: [docs/migration/0.4.0.md](docs/migration/0.4.0.md).

@@ -178,7 +178,7 @@ export const DROPS = Object.freeze({
  * `apply` (BSP's tree edit, say) is untouched.
  */
 export const dropInterpreterFor = (drops, spec, { rtl = false } = {}) => {
-  const base = (spec && typeof spec === "object" && drops[spec.type]) || drops.default || DROPS.default;
+  const base = (spec && typeof spec === "object" && Object.hasOwn(drops, spec.type) && drops[spec.type]) || drops.default || DROPS.default;
   const mods = spec && typeof spec === "object" ? spec.modifiers : undefined;
   const modded = !Array.isArray(mods) || mods.length === 0 ? base : { ...base, ops: (s, ids, target) => applyModifiersToOps(base.ops(s, ids, target), mods) };
   // `rtl`: the zones asked about are screen zones (the pointer's), so the op map is read mirrored.
