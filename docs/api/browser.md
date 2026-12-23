@@ -204,6 +204,8 @@ attachInput({ root: world, wm, coordinates });
 // pan or zoom: change `view`, then world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`
 ```
 
+You do not have to write the viewport yourself: the `coordinates` object that [`@johnhenry/patchbay`](https://github.com/johnhenry/patchbay)'s `attachViewport(viewport, { container, world })` returns has `toStage` and `scale()`, so it can be passed as `coordinates` here unchanged, and patchbay then owns the pan and zoom gestures and the world's transform.
+
 With `coordinates`, every pointer position, grab offset and measured rect goes through the hook: a dragged window, a resize grip, a pinch, a splitter and the drag ghost all track the cursor 1:1 on screen at any zoom, and `measure()`, the JS anchor fallback and the drop targets work in stage units. Distances keep the units they are documented in:
 
 | In screen pixels (constant at every zoom) | In stage units |

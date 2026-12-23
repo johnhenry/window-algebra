@@ -101,10 +101,13 @@ The defaults are checked in `test/theme.test.mjs`: text, muted text, accent, tit
 | `--wa-font` | Font for the library's own text (tabs, ghost label, palette) | `system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif` | `system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif` | same |
 | `--wa-font-size` | Base size for the library's own text | `14px` | `14px` | same |
 | `--wa-font-size-sm` | Small text (ghost label, palette hints) | `12px` | `12px` | same |
+| `--wa-palette-width` | Command palette width (it shrinks to fit narrow screens) | `40rem` | `40rem` | same |
+| `--wa-palette-max-height` | Command palette maximum height | `32rem` | `32rem` | same |
+| `--wa-palette-top` | Gap above the command palette | `12vh` | `12vh` | same |
 | `--wa-transition-duration` | View Transition animations (set by the renderer's `animate` option) | `0.25s` | `0.25s` | same |
 | `--wa-transition-easing` | Easing for those animations | `ease` | `ease` | same |
 
-Groups: colours (`--wa-color-*`, `--wa-border-width`), radii (`--wa-radius-*`), spacing (`--wa-space-*`), the focus ring (`--wa-focus-ring-*`), splitters (`--wa-splitter-*`), the title bar (`--wa-titlebar-*`, used by the tab strip and the built-in [window chrome](./browser.md#window-chrome)), the window chrome's sizes (`--wa-chrome-*`), shadows (`--wa-shadow-*`), the drag preview (`--wa-ghost-*`, `--wa-zone-*`), type (`--wa-font*`) and motion (`--wa-transition-*`).
+Groups: colours (`--wa-color-*`, `--wa-border-width`), radii (`--wa-radius-*`), spacing (`--wa-space-*`), the focus ring (`--wa-focus-ring-*`), splitters (`--wa-splitter-*`), the title bar (`--wa-titlebar-*`, used by the tab strip and the built-in [window chrome](./browser.md#window-chrome)), the window chrome's sizes (`--wa-chrome-*`), shadows (`--wa-shadow-*`), the drag preview (`--wa-ghost-*`, `--wa-zone-*`), type (`--wa-font*`), the command palette's size and position (`--wa-palette-*`) and motion (`--wa-transition-*`).
 
 `THEME_TOKENS` is the same table as data: `{ [name]: { description, light, dark, hc?: { light, dark } } }`, so a theme editor (see `demo/theming.html`) can list and simulate them.
 
