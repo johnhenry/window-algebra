@@ -1,10 +1,12 @@
 # Changelog
 
-## 0.4.1 — command, layout and modifier types named like `Object.prototype` keys (2026-12-26)
+## 0.5.0 — registries are read by own key (2026-12-26)
 
-Fixes only; no new API. (#53.)
+Breaking for registries with inherited entries only; no new API, and no command, event or state shape changes. Migration notes: [docs/migration/0.5.0.md](docs/migration/0.5.0.md). (#53.)
 
-**Upgrading:** nothing to do if your registries (`extensions`, `layouts`, `drops`, modifier factories) are plain objects or module namespaces. An entry that a registry only inherits (`Object.create(base)`, a class instance's methods) used to be found and is now an unknown type: spread it into a plain object, `{ ...base, ...mine }`.
+### Changed (breaking)
+
+- **A handler, layout, drop interpreter or modifier that a registry only inherits is not found any more.** `extensions`, `layouts`, `drops` and the modifier factories are read by own key. An entry that comes from a prototype (`Object.create(base)`, the methods of a class instance) used to be found and is now an unknown type (`unknown-command`, `unknown-layout`, the `default` drop interpreter, an ignored modifier). Copy the entries into a plain object: `{ ...base, ...mine }`. Plain objects and module namespaces need no change.
 
 ### Fixed
 
