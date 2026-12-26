@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — command, layout and modifier types named like `Object.prototype` keys (2026-12-26)
 
-Fixes only; no API change. (#53.)
+Fixes only; no new API. (#53.)
+
+**Upgrading:** nothing to do if your registries (`extensions`, `layouts`, `drops`, modifier factories) are plain objects or module namespaces. An entry that a registry only inherits (`Object.create(base)`, a class instance's methods) used to be found and is now an unknown type: spread it into a plain object, `{ ...base, ...mine }`.
 
 ### Fixed
 
