@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — registries are read by own key (2026-12-26)
 
-Fixes only; no API change. (#53.)
+Breaking for registries with inherited entries only; no new API, and no command, event or state shape changes. Migration notes: [docs/migration/0.5.0.md](docs/migration/0.5.0.md). (#53.)
+
+### Changed (breaking)
+
+- **A handler, layout, drop interpreter or modifier that a registry only inherits is not found any more.** `extensions`, `layouts`, `drops` and the modifier factories are read by own key. An entry that comes from a prototype (`Object.create(base)`, the methods of a class instance) used to be found and is now an unknown type (`unknown-command`, `unknown-layout`, the `default` drop interpreter, an ignored modifier). Copy the entries into a plain object: `{ ...base, ...mine }`. Plain objects and module namespaces need no change.
 
 ### Fixed
 

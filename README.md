@@ -43,7 +43,7 @@ Zero dependencies. ESM only. The core runs in Node, workers and browsers.
 npm install @johnhenry/window-algebra
 ```
 
-**Provenance:** a new package, never published under another name. `0.0.0` was its first version under any name, not a sign of immaturity. While the version is `0.x`, a breaking change lands in a minor release (0.2.0 and 0.4.0 were breaking; each has migration notes, and the [changelog](CHANGELOG.md) lists them), and under npm's caret rules a range such as `^0.4.0` follows only the `0.4.x` releases.
+**Provenance:** a new package, never published under another name. `0.0.0` was its first version under any name, not a sign of immaturity. While the version is `0.x`, a breaking change lands in a minor release (0.2.0, 0.4.0 and 0.5.0 were breaking; each has migration notes, and the [changelog](CHANGELOG.md) lists them), and under npm's caret rules a range such as `^0.5.0` follows only the `0.5.x` releases.
 
 Node ≥ 26 (`engines.node`) for the pure core in Node. In the browser, use it through a bundler, or with no build step through an import map. Import maps don't read `package.json` `exports`, so map each entry point you use to its file:
 
@@ -59,6 +59,8 @@ Node ≥ 26 (`engines.node`) for the pure core in Node. In the browser, use it t
 ```
 
 Entry points: `@johnhenry/window-algebra` (everything pure, plus the manager), `/browser` (renderer, input, surfaces, schedulers, pop-outs), `/react`, `/element`, `/explain` (inspect and explain, opt-in: `createWindowManager({ explain })`), and the narrower `/algebra`, `/transforms`, `/layouts` and `/css`. See [the entry-point table](docs/api/README.md#entry-points).
+
+**Upgrading to 0.5.0:** breaking only if a registry you pass (`extensions`, `layouts`, `drops`, modifier factories) inherits entries, as with `Object.create(base)` or a class instance: such an entry is an unknown type now, so copy it into a plain object, `{ ...base, ...mine }`. No command, event or state shape changes (`STATE_VERSION` stays 4). See [Migrating to 0.5.0](docs/migration/0.5.0.md).
 
 **Upgrading to 0.4.0:** breaking in failure categories only. Geometry and query failures (`windowGeometry`, `resolvePlacement`, `wm.rect`, `inspect(...).geometry.measured`) now carry `category: "missing"`, `future-version` is `invalid` (was `conflict`) and `limit-exceeded` is `conflict` (was `invalid`). No command, event or state shape changes (`STATE_VERSION` stays 4). See [Migrating to 0.4.0](docs/migration/0.4.0.md).
 
